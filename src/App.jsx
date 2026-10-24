@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BOOKS, CHAPTER_SIZE, EXAMPLES_URL, STORE_KEY, addCounts, clampVolume, dueCount, dueItems, exampleFor, exportPayload, isSentenceText, isSkip, localDay, parseBackup, readStore, recentDays, recordDaily, stableShuffle, streakDays, toItem, topEntries, unmaster, updateLearning } from './learning.js';
+import { BOOKS, CHAPTER_SIZE, EXAMPLES_URL, STORE_KEY, addCounts, clampVolume, KEYS_VERSION, dueCount, dueItems, exampleFor, exportPayload, isItemKey, isSentenceText, isSkip, localDay, migrateLegacyKeys, parseBackup, parseBook, readStore, recentDays, recordDaily, stableShuffle, streakDays, topEntries, unmaster, updateLearning, wrongItem, wrongKeyFor, wrongRecord } from './learning.js';
 import { useSpeech } from './useSpeech.js';
 import { CompletionDialog, PracticeArea, PracticeHeader, PracticeToolbar, StatsDialog } from './components.jsx';
 
@@ -39,6 +39,10 @@ export default function App() {
   const [hint, setHint] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [reloadKey, setReloadKey] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  // Service Worker 换成新版本后提示手动刷新（孩子可能正练到一半，不自动刷新）
+  const [updateReady, setUpdateReady] = useState(false);
   // 连续一遍拼对的词数；≥3 时拼完弹出「连对 N 个」小鼓励
   const [combo, setCombo] = useState(null);
   // 正在打字时淡化顶栏；停下 1.5 秒或移动鼠标后恢复
@@ -80,6 +84,7 @@ export default function App() {
   useEffect(() => {
     let live = true;
     setData({ items: [], chapters: [] });
+    setLoadError(''); setLoading(false);
     resetSession();
     const saved = store.positions?.[store.book];
     const rawSavedChapter = Number.isInteger(saved?.chapter) ? saved.chapter : 0;
@@ -96,23 +101,20 @@ export default function App() {
         return;
       }
       if (store.book === 'wrong') {
-        const rows = Object.values(store.wrong).map((row, itemIndex) => toItem(row, 'wrong', itemIndex));
+        const rows = Object.entries(store.wrong).map(([key, entry], itemIndex) => wrongItem(key, entry, itemIndex));
         if (live) setData({ items: rows, chapters: [{ name: '错题本', count: rows.length }] });
         return;
       }
       const book = BOOKS.find(item => item.id === store.book) || BOOKS[1];
-      const response = await fetch(book.url);
-      if (!response.ok) throw new Error(`词库加载失败：${response.status}`);
-      const json = await response.json();
+      setLoading(true);
+      let response;
+      try { response = await fetch(book.url); } catch { throw new Error('网络连接异常'); }
+      if (!response.ok) throw new Error(`服务器返回 ${response.status}`);
+      let json;
+      try { json = await response.json(); } catch { throw new Error('词库文件不是有效的 JSON'); }
       if (!live) return;
-      const loaded = Array.isArray(json) ? (() => {
-        const items = json.map((row, itemIndex) => toItem(row, book.id, itemIndex));
-        return { items, chapters: Array.from({ length: Math.ceil(items.length / CHAPTER_SIZE) }, (_, chapterIndex) => ({ name: `第 ${chapterIndex + 1} 章`, count: Math.min(CHAPTER_SIZE, items.length - chapterIndex * CHAPTER_SIZE) })) };
-      })() : (() => {
-        let itemIndex = 0;
-        const items = json.chapters.flatMap(section => section.rows.map(row => toItem(row, book.id, itemIndex++)));
-        return { items, chapters: json.chapters.map(section => ({ name: section.name, count: section.rows.length })) };
-      })();
+      const loaded = parseBook(json, book.id);
+      setLoading(false);
       const safeChapter = Math.min(savedChapter, Math.max(0, loaded.chapters.length - 1));
       if (safeChapter !== rawSavedChapter || savedIndex !== rawSavedIndex) {
         restoredPosition.current = { chapter: safeChapter, index: 0 };
@@ -120,9 +122,34 @@ export default function App() {
         updateStore(value => ({ ...value, positions: { ...value.positions, [store.book]: { chapter: safeChapter, index: 0, itemId: loaded.items[loaded.chapters.slice(0, safeChapter).reduce((sum, item) => sum + item.count, 0)]?.learningKey } } }));
       }
       setData(loaded);
-    })().catch(error => live && setData({ items: [], chapters: [{ name: error.message, count: 0 }] }));
+    })().catch(error => { if (live) { setLoading(false); setLoadError(error.message || '未知错误'); } });
     return () => { live = false; };
   }, [store.book, store.book === 'wrong' ? store.wrong : null, reloadKey, resetSession]);
+
+  // 旧数据迁移：错题本、最常拼错词改为按 learningKey 记录。需要全部词库才能对应，失败则下次启动再试。
+  useEffect(() => {
+    if (store.keysVersion === KEYS_VERSION) return undefined;
+    const legacy = Object.values(store.wrong).some(entry => Array.isArray(entry)) || Object.keys(store.missCount).some(key => !isItemKey(key));
+    if (!legacy) { updateStore(value => ({ ...value, keysVersion: KEYS_VERSION })); return undefined; }
+    let live = true;
+    Promise.all(BOOKS.filter(book => book.url).map(async book => {
+      const response = await fetch(book.url);
+      if (!response.ok) throw new Error(String(response.status));
+      return [book.id, parseBook(await response.json(), book.id).items];
+    })).then(entries => {
+      if (live) updateStore(value => (value.keysVersion === KEYS_VERSION ? value : migrateLegacyKeys(value, Object.fromEntries(entries))));
+    }).catch(() => { /* 离线且未缓存词库时保留旧 key，下次再迁移 */ });
+    return () => { live = false; };
+  }, [store.keysVersion, updateStore]);
+
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return undefined;
+    // 首次安装时也会触发 controllerchange；只有原来就有旧版本在控制页面时才算「新版本」
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    const onChange = () => { if (hadController) setUpdateReady(true); };
+    navigator.serviceWorker.addEventListener('controllerchange', onChange);
+    return () => navigator.serviceWorker.removeEventListener('controllerchange', onChange);
+  }, []);
 
   const rawChapterItems = useMemo(() => {
     const offset = data.chapters.slice(0, chapter).reduce((sum, item) => sum + item.count, 0);
@@ -221,13 +248,13 @@ export default function App() {
 
   const addWrong = useCallback(item => {
     if (!item) return;
-    setWrongThisChapter(words => words.includes(item.en) ? words : [...words, item.en]);
+    setWrongThisChapter(items => items.some(entry => entry.learningKey === item.learningKey) ? items : [...items, item]);
     updateStore(value => {
-      const key = item.en.toLowerCase();
-      const row = [item.en, item.zh, item.us, item.uk];
-      const existing = value.wrong[key];
-      if (Array.isArray(existing) && row.every((field, index) => existing[index] === field)) return value;
-      return { ...value, wrong: { ...value.wrong, [key]: row } };
+      // 已在错题本里（含尚未迁移的旧 key）就不重复写
+      if (wrongKeyFor(value.wrong, item)) return value;
+      // 旧版错题本条目没有来源信息，learningKey 是英文小写，不再另存一份
+      if (!isItemKey(item.learningKey) || item.sourceBook === 'wrong') return value;
+      return { ...value, wrong: { ...value.wrong, [item.learningKey]: wrongRecord(item) } };
     });
   }, [updateStore]);
 
@@ -240,7 +267,7 @@ export default function App() {
       daily: recordDaily(value.daily, { words, correct: visit.correct, wrong: visit.wrong, ms: visit.ms }),
       letterErrors: addCounts(value.letterErrors, visit.letters),
       pairErrors: addCounts(value.pairErrors, visit.pairs),
-      missCount: visit.wrong && item ? addCounts(value.missCount, { [item.en.toLowerCase()]: 1 }) : value.missCount,
+      missCount: visit.wrong && item ? addCounts(value.missCount, { [item.learningKey]: 1 }) : value.missCount,
     }));
   }, [updateStore]);
 
@@ -423,7 +450,8 @@ export default function App() {
   };
   const startWrongReview = () => {
     const pool = reviewKind === 'wrong' ? review : chapterItems;
-    beginPractice((pool || []).filter(item => wrongThisChapter.includes(item.en)), 'wrong');
+    const keys = new Set(wrongThisChapter.map(item => item.learningKey));
+    beginPractice((pool || []).filter(item => keys.has(item.learningKey)), 'wrong');
   };
   const startDictation = () => beginPractice(rawChapterItems, 'dictation');
   const toggleDictation = () => {
@@ -438,14 +466,34 @@ export default function App() {
   const exitReview = () => { resetSession(); setIndex(0); savePosition(chapter, 0, rawChapterItems[0]?.learningKey); };
   const restartChapter = () => { setDone(false); setStats(freshStats()); setWrongThisChapter([]); resetRound(0); };
   const toggleFavourite = () => current && updateStore(value => {
-    const wrong = { ...value.wrong }; const key = current.en.toLowerCase();
-    if (wrong[key]) delete wrong[key]; else wrong[key] = [current.en, current.zh, current.us, current.uk];
+    const wrong = { ...value.wrong }; const key = wrongKeyFor(wrong, current);
+    if (key) delete wrong[key];
+    else if (isItemKey(current.learningKey) && current.sourceBook !== 'wrong') wrong[current.learningKey] = wrongRecord(current);
+    else return value;
     return { ...value, wrong };
   });
+
+  // 章节下拉：普通词库显示「未掌握 x / 共 y」，随掌握状态实时变化
+  const chapterOptions = useMemo(() => {
+    if (['review', 'wrong'].includes(store.book)) return data.chapters.map(item => ({ ...item, label: `${item.name}（${item.count}）` }));
+    let offset = 0;
+    return data.chapters.map(item => {
+      const rows = data.items.slice(offset, offset + item.count);
+      offset += item.count;
+      const left = rows.filter(row => !store.learning?.[row.learningKey]?.mastered).length;
+      return { ...item, label: `${item.name}（未掌握 ${left} / 共 ${item.count}）` };
+    });
+  }, [data, store.book, store.learning]);
 
   const today = store.daily?.[localDay(now)] || {};
   const streak = streakDays(store.daily, store.goal, now);
   const learningRecords = Object.entries(store.learning || {});
+  // 最常拼错词的 key 是 learningKey，显示时换回英文
+  const missLabel = key => {
+    if (!isItemKey(key)) return key;
+    const row = store.learning?.[key]?.item || store.wrong?.[key]?.item || store.wrong?.[key];
+    return Array.isArray(row) ? row[0] : (data.items.find(item => item.learningKey === key)?.en || key);
+  };
   const statsView = useMemo(() => {
     if (!showStats) return null;
     const pairTop = topEntries(store.pairErrors, 8);
@@ -458,9 +506,9 @@ export default function App() {
     const masteredList = learningRecords.filter(([, record]) => record.mastered && record.item)
       .map(([key, record]) => ({ key, en: record.item[0], zh: record.item[1], book: BOOKS.find(book => book.id === record.book)?.name || record.book, dueDay: record.dueDay }))
       .sort((a, b) => a.en.localeCompare(b.en));
-    return { days: recentDays(store.daily, 14, now), pairTop, letterTop, targets, letterPool, levels, masteredList, missTop: topEntries(store.missCount, 10) };
+    return { days: recentDays(store.daily, 14, now), pairTop, letterTop, targets, letterPool, levels, masteredList, missTop: topEntries(store.missCount, 10).map(([key, count]) => [missLabel(key), count, key]) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showStats, store.daily, store.pairErrors, store.letterErrors, store.learning, store.missCount, data.items]);
+  }, [showStats, store.daily, store.pairErrors, store.letterErrors, store.learning, store.missCount, store.wrong, data.items]);
 
   const startLetterPractice = () => {
     const items = stableShuffle(statsView?.letterPool || [], `letters:${Date.now()}`).slice(0, CHAPTER_SIZE);
@@ -494,10 +542,13 @@ export default function App() {
 
   const emptyText = store.book === 'wrong' ? '错题本是空的'
     : store.book === 'review' ? '今天没有到期词汇，去学一点新词吧'
-      : rawChapterItems.length && !chapterItems.length ? '本章词汇都已掌握，可以选择默写或下一章' : '词库加载中…';
+      : rawChapterItems.length && !chapterItems.length ? '本章词汇都已掌握，可以选择默写或下一章' : loading ? '词库加载中…' : '';
+  const emptyView = loadError
+    ? <div className="load-error" role="alert"><p>词库加载失败：{loadError}</p><button className="primary" onClick={() => setReloadKey(value => value + 1)}>重新加载</button></div>
+    : emptyText;
 
   return <div className={`app theme-${store.theme} ${dictation ? 'dictation' : ''} ${listen ? 'listen' : ''} ${typing ? 'typing' : ''}`}>
-    <PracticeHeader books={books} book={store.book} chapters={data.chapters} chapter={chapter} store={store}
+    <PracticeHeader books={books} book={store.book} chapters={chapterOptions} chapter={chapter} store={store}
       stats={{ time: `${String(Math.floor(elapsed / 60)).padStart(2, '0')}:${String(elapsed % 60).padStart(2, '0')}`, wpm, accuracy, wrong: stats.wrong }}
       due={todayDue} todayWords={today.words || 0} goal={store.goal} streak={streak}
       onStats={() => { setNotice(''); setShowStats(true); }} onBook={selectBook} onChapter={selectChapter}
@@ -505,9 +556,9 @@ export default function App() {
     <PracticeArea items={chapterItems} index={index} combo={combo} current={current} example={example} peek={peek} expected={expected} typed={typed} hint={hint || store.hintMode} hintTip={hint} dictation={dictation} listen={listen} accent={store.accent}
       record={current ? store.learning?.[current.learningKey] : null}
       showGloss={showGloss} showPhonetic={showPhonetic} segment={store.segment} repeat={store.repeat} round={round} mode={mode}
-      onSpeak={() => speak(expected, true)} emptyText={emptyText} />
+      onSpeak={() => speak(expected, true)} emptyText={emptyView} />
     <PracticeToolbar sound={sound} keySound={keySound} showGloss={showGloss} showPhonetic={showPhonetic} dictation={dictation} listen={listen} onListen={toggleListen}
-      store={store} hint={store.hintMode} favourite={Boolean(current && store.wrong[current.en.toLowerCase()])} index={index} total={chapterItems.length}
+      store={store} hint={store.hintMode} favourite={Boolean(wrongKeyFor(store.wrong, current))} index={index} total={chapterItems.length}
       onPrevious={() => { if (!locked && !finishing.current) resetRound(Math.max(0, index - 1)); }} onSound={() => setSound(value => !value)}
       onAccent={() => updateStore(value => ({ ...value, accent: value.accent === 'us' ? 'uk' : 'us' }))}
       onKeySound={() => setKeySound(value => !value)} onGloss={() => setShowGloss(value => !value)}
@@ -518,8 +569,9 @@ export default function App() {
       onSegment={() => updateStore(value => ({ ...value, segment: !value.segment }))} onHint={toggleHintMode}
       onExample={() => updateStore(value => ({ ...value, example: !value.example }))}
       onFavourite={toggleFavourite} onNext={skipCurrent} />
+    {updateReady && <button className="update-pill" onClick={() => window.location.reload()}>发现新版本，点击刷新</button>}
     {done && doneHidden && <button className="done-pill" onClick={() => setDoneHidden(false)}>🎉 本章已完成 · 查看成绩</button>}
-    {done && !doneHidden && <CompletionDialog onClose={() => setDoneHidden(true)} mode={mode} wpm={wpm} accuracy={accuracy} wrongCount={stats.wrong} wrongWords={wrongThisChapter}
+    {done && !doneHidden && <CompletionDialog onClose={() => setDoneHidden(true)} mode={mode} wpm={wpm} accuracy={accuracy} wrongCount={stats.wrong} wrongWords={wrongThisChapter.map(item => item.en)}
       canNext={chapter + 1 < data.chapters.length} onReviewWrong={startWrongReview} onDictation={startDictation} onListen={startListen}
       onReturn={exitReview} onRestart={restartChapter} onNext={() => selectChapter(chapter + 1)} />}
     {showStats && statsView && <StatsDialog view={statsView} today={today} goal={store.goal} streak={streak} notice={notice}

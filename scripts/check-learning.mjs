@@ -145,4 +145,53 @@ assert.deepEqual([...targetTokens(tokenize('Our flight was cancelled.'), 'cancel
 assert.deepEqual([...targetTokens(tokenize('We need to take care of our bodies.'), 'take care of')], [3, 4, 5]);
 assert.deepEqual([...targetTokens(tokenize('I did my duties without complaining.'), 'duty')], [3]);
 
-console.log('learning checks passed (17 scenarios)');
+
+// 错题 / 最常拼错词迁移到 learningKey
+{
+  const { migrateLegacyKeys, wrongItem, wrongKeyFor, wrongRecord, KEYS_VERSION } = await import('../src/learning.js');
+  const books = {
+    sh2024: [toItem(['tie', 'n. 纽带'], 'sh2024', 5), toItem(['tie', 'v. 打平'], 'sh2024', 9), toItem(['book', 'n. 书'], 'sh2024', 1)],
+    ielts: [toItem(['book', 'v. 预订'], 'ielts', 7), toItem(['ailment', 'n. 疾病'], 'ielts', 3)],
+  };
+  const migrated = migrateLegacyKeys(normalizeStore({
+    wrong: { book: ['book', 'v. 预订', '', ''], tie: ['tie', 'n. 联系'], gone: ['gone', '消失'] },
+    missCount: { book: 2, tie: 1, ailment: 4, gone: 1, 'sh2024:1': 3 },
+    learning: {},
+  }), books);
+  // 英文 + 释义唯一：迁到 learningKey，保存来源信息
+  assert.deepEqual(migrated.wrong['ielts:7'], { item: ['book', 'v. 预订', '', '', null], book: 'ielts', sourceIndex: 7 });
+  // 释义对不上（tie）或词库里没有（gone）：保留旧 key
+  assert.deepEqual(Object.keys(migrated.wrong).sort(), ['gone', 'ielts:7', 'tie']);
+  // missCount：跟随错题、词库唯一的迁移；已是新 key 的累加；歧义保留
+  assert.deepEqual(migrated.missCount, { 'ielts:7': 2, tie: 1, 'ielts:3': 4, gone: 1, 'sh2024:1': 3 });
+  assert.equal(migrated.keysVersion, KEYS_VERSION);
+  assert.equal(normalizeStore(migrated).keysVersion, KEYS_VERSION);
+  assert.equal(normalizeStore({}).keysVersion, 1);
+
+  // 错题本里练：保留原 learningKey，不计入复习；同英文不同释义不再互相覆盖
+  const entry = wrongItem('ielts:7', migrated.wrong['ielts:7'], 0);
+  assert.equal(entry.learningKey, 'ielts:7');
+  assert.equal(entry.sourceBook, 'ielts');
+  assert.deepEqual(updateLearning({}, entry, true), {});
+  assert.equal(wrongItem('tie', migrated.wrong.tie, 1).learningKey, 'tie');
+  const both = { [books.sh2024[0].learningKey]: wrongRecord(books.sh2024[0]), [books.sh2024[1].learningKey]: wrongRecord(books.sh2024[1]) };
+  assert.equal(normalizeStore({ wrong: both }).wrong['sh2024:9'].item[1], 'v. 打平');
+  assert.equal(wrongKeyFor(both, books.sh2024[1]), 'sh2024:9');
+  assert.equal(wrongKeyFor(both, books.sh2024[2]), null);
+  // 旧 key 只在释义相同时才算同一条
+  assert.equal(wrongKeyFor(migrated.wrong, toItem(['gone', '消失'], 'sh2024', 2)), 'gone');
+  assert.equal(wrongKeyFor(migrated.wrong, toItem(['tie', 'v. 打平'], 'sh2024', 9)), null);
+}
+
+// 词库解析：两种 JSON，以及格式错误时的中文提示
+{
+  const { parseBook } = await import('../src/learning.js');
+  const flat = parseBook(Array.from({ length: 25 }, (_, i) => [`w${i}`, 'x']), 'ielts');
+  assert.deepEqual(flat.chapters.map(c => c.count), [20, 5]);
+  assert.equal(flat.items[24].learningKey, 'ielts:24');
+  const nested = parseBook({ chapters: [{ name: 'U1', rows: [['a', 'x']] }, { name: 'U2', rows: [['b', 'y'], ['c', 'z']] }] }, 'sh2024');
+  assert.deepEqual(nested.items.map(i => i.learningKey), ['sh2024:0', 'sh2024:1', 'sh2024:2']);
+  assert.throws(() => parseBook({ foo: 1 }, 'x'), /格式不对/);
+}
+
+console.log('learning checks passed (19 scenarios)');

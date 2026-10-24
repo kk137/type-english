@@ -32,7 +32,9 @@ const initialStore = {
 
 const asObject = value => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
 const validRow = row => Array.isArray(row) && typeof row[0] === 'string' && row[0].trim() && typeof row[1] === 'string';
-const rowMap = value => Object.fromEntries(Object.entries(asObject(value)).filter(([, row]) => validRow(row)));
+// 错题本：新格式 { item, book, sourceIndex } 以 learningKey 为 key；旧格式是以英文小写为 key 的行数组（迁移不了时原样保留）
+const validWrong = value => validRow(value) || (value && typeof value === 'object' && validRow(value.item) && typeof value.book === 'string' && Number.isInteger(value.sourceIndex));
+const wrongMap = value => Object.fromEntries(Object.entries(asObject(value)).filter(([, entry]) => validWrong(entry)));
 const learningMap = value => Object.fromEntries(Object.entries(asObject(value))
   .filter(([, record]) => record && typeof record === 'object' && !Array.isArray(record) && validRow(record.item)));
 const countMap = value => Object.fromEntries(Object.entries(asObject(value))
@@ -44,7 +46,7 @@ export function normalizeStore(saved) {
   return {
     ...initialStore, ...value,
     book: BOOKS.some(book => book.id === value.book) ? value.book : initialStore.book,
-    positions: asObject(value.positions), wrong: rowMap(value.wrong), learning: learningMap(value.learning),
+    positions: asObject(value.positions), wrong: wrongMap(value.wrong), learning: learningMap(value.learning),
     accent: ['us', 'uk'].includes(value.accent) ? value.accent : initialStore.accent,
     volume: clampVolume(value.volume, initialStore.volume),
     repeat: [1, 3, 5].includes(value.repeat) ? value.repeat : initialStore.repeat,
@@ -57,6 +59,7 @@ export function normalizeStore(saved) {
     daily: asObject(value.daily), letterErrors: countMap(value.letterErrors), pairErrors: countMap(value.pairErrors),
     missCount: countMap(value.missCount),
     goal: GOALS.includes(value.goal) ? value.goal : initialStore.goal,
+    keysVersion: value.keysVersion === KEYS_VERSION ? KEYS_VERSION : 1,
   };
 }
 
@@ -82,6 +85,75 @@ export function parseBackup(text) {
     throw new Error('这不是敲英语导出的备份文件');
   }
   return normalizeStore(data);
+}
+
+/** 词库 JSON（数组或 { chapters }）→ { items, chapters }；learningKey 按词库内序号生成。 */
+export function parseBook(json, bookId) {
+  if (Array.isArray(json)) {
+    const items = json.map((row, itemIndex) => toItem(row, bookId, itemIndex));
+    return { items, chapters: Array.from({ length: Math.ceil(items.length / CHAPTER_SIZE) }, (_, chapterIndex) => ({ name: `第 ${chapterIndex + 1} 章`, count: Math.min(CHAPTER_SIZE, items.length - chapterIndex * CHAPTER_SIZE) })) };
+  }
+  if (!Array.isArray(json?.chapters)) throw new Error('词库文件格式不对');
+  let itemIndex = 0;
+  const items = json.chapters.flatMap(section => section.rows.map(row => toItem(row, bookId, itemIndex++)));
+  return { items, chapters: json.chapters.map(section => ({ name: section.name, count: section.rows.length })) };
+}
+
+export const KEYS_VERSION = 2;
+export const isItemKey = key => /^[a-z0-9]+:\d+$/.test(key);
+export const wrongRecord = item => ({ item: [item.en, item.zh, item.us, item.uk, item.gloss], book: item.sourceBook, sourceIndex: item.sourceIndex });
+
+/** 错题本里的一条 → 练习条目；新格式保留原始 learningKey，并标记 via:'wrong'（在错题本里练不计入复习）。 */
+export function wrongItem(key, entry, index) {
+  if (Array.isArray(entry)) return { ...toItem(entry, 'wrong', index, key), via: 'wrong' };
+  return { ...toItem(entry.item, entry.book, entry.sourceIndex, key), via: 'wrong' };
+}
+
+/** 当前条目对应的错题 key：新 key，或尚未迁移的旧英文小写 key。 */
+export function wrongKeyFor(wrong, item) {
+  if (!item) return null;
+  if (wrong?.[item.learningKey]) return item.learningKey;
+  const legacy = item.en.toLowerCase();
+  return Array.isArray(wrong?.[legacy]) && wrong[legacy][1] === item.zh ? legacy : null;
+}
+
+/**
+ * 旧数据迁移：错题本、最常拼错词原来以英文小写为 key。
+ * 错题按「英文 + 中文释义」在各词库里恰好找到一条才换成 learningKey；
+ * missCount 只有英文：先跟随错题迁移结果，再看学习记录里是否唯一，最后看词库里是否唯一。其余保留旧 key。
+ */
+export function migrateLegacyKeys(store, itemsByBook) {
+  const byEn = new Map();
+  Object.values(itemsByBook).flat().forEach(item => {
+    const key = item.en.toLowerCase();
+    byEn.set(key, [...(byEn.get(key) || []), item]);
+  });
+  const learnedByEn = new Map();
+  Object.entries(store.learning || {}).forEach(([key, record]) => {
+    const en = record.item[0].trim().toLowerCase();
+    learnedByEn.set(en, [...(learnedByEn.get(en) || []), key]);
+  });
+  const wrong = {};
+  const mapped = {};
+  Object.entries(store.wrong || {}).forEach(([key, entry]) => {
+    if (!Array.isArray(entry)) { wrong[key] = entry; return; }
+    const hits = (byEn.get(entry[0].trim().toLowerCase()) || []).filter(item => item.zh === entry[1]);
+    if (hits.length === 1) {
+      wrong[hits[0].learningKey] = wrongRecord(hits[0]);
+      mapped[key] = hits[0].learningKey;
+    } else wrong[key] = entry;
+  });
+  const missCount = {};
+  Object.entries(store.missCount || {}).forEach(([key, count]) => {
+    let target = key;
+    if (!isItemKey(key)) {
+      const learned = learnedByEn.get(key) || [];
+      const inBooks = byEn.get(key) || [];
+      target = mapped[key] || (learned.length === 1 ? learned[0] : inBooks.length === 1 ? inBooks[0].learningKey : key);
+    }
+    missCount[target] = (missCount[target] || 0) + count;
+  });
+  return { ...store, wrong, missCount, keysVersion: KEYS_VERSION };
 }
 
 export function toItem(row, book = '', sourceIndex = 0, learningKey = '') {
@@ -127,7 +199,7 @@ export function dueCount(learning, now = Date.now()) {
 }
 
 export function updateLearning(learning, item, success, now = Date.now()) {
-  if (!item?.learningKey || !item.sourceBook || item.sourceBook === 'wrong') return learning;
+  if (!item?.learningKey || !item.sourceBook || item.sourceBook === 'wrong' || item.via === 'wrong') return learning;
   const previous = learning[item.learningKey] || {};
   const today = localDay(now);
   const alreadySucceededToday = previous.lastSuccessDay === today;

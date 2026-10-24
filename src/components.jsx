@@ -7,7 +7,7 @@ export function PracticeHeader({ books, book, chapters, chapter, store, stats, d
       {books.map(item => <option key={item.id} value={item.id}>{item.name}{item.id === 'review' ? `（${due}）` : ''}</option>)}
     </select>
     <select aria-label="章节" value={chapter} onChange={event => onChapter(Number(event.target.value))}>
-      {chapters.map((item, index) => <option key={`${item.name}-${index}`} value={index}>{item.name}（{item.count}）</option>)}
+      {chapters.map((item, index) => <option key={`${item.name}-${index}`} value={index}>{item.label || `${item.name}（${item.count}）`}</option>)}
     </select>
     <span className="spacer" />
     <button className={`chip goal ${todayWords >= goal ? 'met' : ''}`} onClick={onStats} title="今日完成 / 每日目标，点击查看统计">
@@ -244,7 +244,7 @@ export function StatsDialog({ view, today, goal, streak, notice, onGoal, onUnmas
       </> : <p className="muted">还没有拼错记录。</p>}
 
       {view.missTop.length > 0 && <><h3>最常拼错的词</h3>
-        <div className="chips">{view.missTop.map(([word, count]) => <span key={word}>{word} ×{count}</span>)}</div></>}
+        <div className="chips">{view.missTop.map(([word, count, key]) => <span key={key}>{word} ×{count}</span>)}</div></>}
 
       <h3>掌握情况</h3>
       <div className="chips levels">{LEVEL_NAMES.map((name, index) => <span key={name}>{name} <b>{view.levels[index]}</b></span>)}</div>
