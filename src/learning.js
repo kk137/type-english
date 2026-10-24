@@ -112,7 +112,7 @@ export const KEYS_VERSION = 2;
 export const isItemKey = key => /^[a-z0-9]+:\d+$/.test(key);
 export const wrongRecord = item => ({ item: [item.en, item.zh, item.us, item.uk, item.gloss], book: item.sourceBook, sourceIndex: item.sourceIndex });
 
-/** 错题本里的一条 → 练习条目；新格式保留原始 learningKey，并标记 via:'wrong'（在错题本里练不计入复习）。 */
+/** 错题本里的一条 → 练习条目；新格式保留原始 learningKey 和来源词库，练习结果计入该词的复习记录。 */
 export function wrongItem(key, entry, index) {
   if (Array.isArray(entry)) return { ...toItem(entry, 'wrong', index, key), via: 'wrong' };
   return { ...toItem(entry.item, entry.book, entry.sourceIndex, key), via: 'wrong' };
@@ -208,7 +208,8 @@ export function dueCount(learning, now = Date.now()) {
 }
 
 export function updateLearning(learning, item, success, now = Date.now()) {
-  if (!item?.learningKey || !item.sourceBook || item.sourceBook === 'wrong' || item.via === 'wrong') return learning;
+  // 错题本里的新格式条目带原始 learningKey，照常计入；只有旧格式（没有来源词库）的不计
+  if (!item?.learningKey || !item.sourceBook || item.sourceBook === 'wrong') return learning;
   const previous = learning[item.learningKey] || {};
   const today = localDay(now);
   const alreadySucceededToday = previous.lastSuccessDay === today;

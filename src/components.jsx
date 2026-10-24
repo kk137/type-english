@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { GOALS, REVIEW_INTERVALS, currentSegment, isSentenceText, isSkip, splitSegments, targetTokens, tokenize } from './learning.js';
+import { BOOKS, GOALS, REVIEW_INTERVALS, currentSegment, isSentenceText, isSkip, splitSegments, targetTokens, tokenize } from './learning.js';
 
 export function PracticeHeader({ books, book, chapters, chapter, store, stats, due, todayWords, goal, streak, onStats, onBook, onChapter, onTheme }) {
   return <header>
@@ -201,7 +201,16 @@ const minutes = ms => Math.round((ms || 0) / 60000);
 
 export function StatsDialog({ view, today, goal, streak, notice, backup, onSetupBackup, onResumeBackup, onStopBackup, onGoal, onUnmaster, onLetterPractice, onExport, onImport, onClose }) {
   const [query, setQuery] = useState('');
+  // 掌握情况、最常拼错按词库分开看；每日练习量和易错字母没有按词库记录，始终是全部
+  const [statsBook, setStatsBook] = useState('all');
   const fileInput = useRef(null);
+  const inBook = key => statsBook === 'all' || key.startsWith(`${statsBook}:`);
+  const records = view.records.filter(record => inBook(record.key));
+  const levels = Array(7).fill(0);
+  records.forEach(record => { levels[record.level] += 1; });
+  const missTop = view.missAll.filter(([, , key]) => inBook(key)).slice(0, 10);
+  const bookTabs = [['all', '全部'], ...BOOKS.filter(book => book.url).map(book => [book.id, book.name.replace(/（.*）$/, '')])]
+    .map(([id, name]) => ({ id, name, count: id === 'all' ? view.records.length : view.records.filter(record => record.key.startsWith(`${id}:`)).length }));
   useEffect(() => {
     const onKey = event => { if (event.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
@@ -210,7 +219,7 @@ export function StatsDialog({ view, today, goal, streak, notice, backup, onSetup
   const keys = (today.correct || 0) + (today.wrong || 0);
   const peak = Math.max(goal, ...view.days.map(day => day.words), 1);
   const needle = query.trim().toLowerCase();
-  const masteredShown = view.masteredList.filter(item => !needle || item.en.toLowerCase().includes(needle) || item.zh.includes(query.trim()));
+  const masteredShown = view.masteredList.filter(item => inBook(item.key)).filter(item => !needle || item.en.toLowerCase().includes(needle) || item.zh.includes(query.trim()));
 
   return <div className="backdrop" onClick={event => event.target === event.currentTarget && onClose()}>
     <section className="dialog stats-dialog" role="dialog" aria-modal="true" aria-label="学习统计">
@@ -241,22 +250,27 @@ export function StatsDialog({ view, today, goal, streak, notice, backup, onSetup
         <div className="chips">{view.letterTop.map(([key, count]) => <span key={key}>{key} ×{count}</span>)}</div>
         <button className="action" disabled={!view.letterPool.length} onClick={onLetterPractice}>
           🔤 练含 {view.targets.join(' / ')} 的词（{Math.min(view.letterPool.length, 20)}）</button>
-        {!view.letterPool.length && <p className="muted">当前词库里没有含这些组合的未掌握词，换个词库再试。</p>}
+        {!view.letterPool.length && <p className="muted">所有词库里都没有含这些组合的未掌握词。</p>}
       </> : <p className="muted">还没有拼错记录。</p>}
 
-      {view.missTop.length > 0 && <><h3>最常拼错的词</h3>
-        <div className="chips">{view.missTop.map(([word, count, key]) => <span key={key}>{word} ×{count}</span>)}</div></>}
+      <h3>按词库查看</h3>
+      <div className="goal-row book-tabs">{bookTabs.map(tab => <button key={tab.id} className={tab.id === statsBook ? 'on' : ''} onClick={() => setStatsBook(tab.id)}>
+        {tab.name} <small>{tab.count}</small></button>)}</div>
+      <p className="muted">数字是练过的词数。下面的「最常拼错」「掌握情况」跟随所选词库。</p>
+
+      {missTop.length > 0 && <><h3>最常拼错的词</h3>
+        <div className="chips">{missTop.map(([word, count, key]) => <span key={key}>{word} ×{count}</span>)}</div></>}
 
       <h3>掌握情况</h3>
-      <div className="chips levels">{LEVEL_NAMES.map((name, index) => <span key={name}>{name} <b>{view.levels[index]}</b></span>)}</div>
-      {view.masteredList.length > 0 && <>
+      <div className="chips levels">{LEVEL_NAMES.map((name, index) => <span key={name}>{name} <b>{levels[index]}</b></span>)}</div>
+      {masteredShown.length > 0 || query ? <>
         <input className="search" placeholder="搜索已掌握的词，可取消掌握" value={query} onChange={event => setQuery(event.target.value)} />
         <ul className="mastered">{masteredShown.slice(0, 50).map(item => <li key={item.key}>
           <b>{item.en}</b><span>{item.zh}</span><small>{item.book}</small>
           <button onClick={() => onUnmaster(item.key)} title="取消掌握后今天重新复习">取消掌握</button>
         </li>)}</ul>
         {masteredShown.length > 50 && <p className="muted">还有 {masteredShown.length - 50} 个，请用搜索缩小范围。</p>}
-      </>}
+      </> : null}
 
       <h3>数据备份</h3>
       <p className="muted">学习记录保存在这个浏览器里，清缓存或换电脑会丢失。开启自动备份后，每次练习都会存一份到你选的文件夹（建议选 iCloud 云盘里的文件夹）。</p>

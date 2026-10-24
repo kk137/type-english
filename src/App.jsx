@@ -559,6 +559,13 @@ export default function App() {
   const today = store.daily?.[localDay(now)] || {};
   const streak = streakDays(store.daily, store.goal, now);
   const learningRecords = Object.entries(store.learning || {});
+  // 易错组合练习从所有单词词库里挑词（打开统计时加载一次，SW 已缓存）
+  const [allItems, setAllItems] = useState(null);
+  useEffect(() => {
+    if (!showStats || allItems) return;
+    Promise.all(BOOKS.filter(book => book.url).map(async book => parseBook(await (await fetch(book.url)).json(), book.id).items))
+      .then(lists => setAllItems(lists.flat())).catch(() => setAllItems([]));
+  }, [showStats, allItems]);
   // 最常拼错词的 key 是 learningKey，显示时换回英文
   const missLabel = key => {
     if (!isItemKey(key)) return key;
@@ -570,16 +577,17 @@ export default function App() {
     const pairTop = topEntries(store.pairErrors, 8);
     const letterTop = topEntries(store.letterErrors, 8);
     const targets = (pairTop.length ? pairTop : letterTop).slice(0, 3).map(([key]) => key);
-    const letterPool = targets.length ? data.items.filter(item => !store.learning?.[item.learningKey]?.mastered
+    const pool = allItems?.length ? allItems : data.items;
+    const letterPool = targets.length ? pool.filter(item => !isSentenceText(item.en) && !store.learning?.[item.learningKey]?.mastered
       && targets.some(target => item.en.toLowerCase().includes(target))) : [];
-    const levels = Array(7).fill(0);
-    learningRecords.forEach(([, record]) => { levels[record.mastered ? 6 : Math.min(record.level || 0, 5)] += 1; });
+    // 按词库分开：每条学习记录带上词库 id，面板里按所选词库过滤
+    const records = learningRecords.map(([key, record]) => ({ key, book: record.book, level: record.mastered ? 6 : Math.min(record.level || 0, 5) }));
     const masteredList = learningRecords.filter(([, record]) => record.mastered && record.item)
-      .map(([key, record]) => ({ key, en: record.item[0], zh: record.item[1], book: BOOKS.find(book => book.id === record.book)?.name || record.book, dueDay: record.dueDay }))
+      .map(([key, record]) => ({ key, bookId: record.book, en: record.item[0], zh: record.item[1], book: BOOKS.find(book => book.id === record.book)?.name || record.book, dueDay: record.dueDay }))
       .sort((a, b) => a.en.localeCompare(b.en));
-    return { days: recentDays(store.daily, 14, now), pairTop, letterTop, targets, letterPool, levels, masteredList, missTop: topEntries(store.missCount, 10).map(([key, count]) => [missLabel(key), count, key]) };
+    return { days: recentDays(store.daily, 14, now), pairTop, letterTop, targets, letterPool, records, masteredList, missAll: topEntries(store.missCount, Infinity).map(([key, count]) => [missLabel(key), count, key]) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showStats, store.daily, store.pairErrors, store.letterErrors, store.learning, store.missCount, store.wrong, data.items]);
+  }, [showStats, store.daily, store.pairErrors, store.letterErrors, store.learning, store.missCount, store.wrong, data.items, allItems]);
 
   const startLetterPractice = () => {
     const items = stableShuffle(statsView?.letterPool || [], `letters:${Date.now()}`).slice(0, CHAPTER_SIZE);

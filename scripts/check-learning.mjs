@@ -168,11 +168,12 @@ assert.deepEqual([...targetTokens(tokenize('I did my duties without complaining.
   assert.equal(normalizeStore(migrated).keysVersion, KEYS_VERSION);
   assert.equal(normalizeStore({}).keysVersion, 1);
 
-  // 错题本里练：保留原 learningKey，不计入复习；同英文不同释义不再互相覆盖
+  // 错题本里练：保留原 learningKey，计入原词的复习；旧格式（无来源）不计；同英文不同释义不再互相覆盖
   const entry = wrongItem('ielts:7', migrated.wrong['ielts:7'], 0);
   assert.equal(entry.learningKey, 'ielts:7');
   assert.equal(entry.sourceBook, 'ielts');
-  assert.deepEqual(updateLearning({}, entry, true), {});
+  assert.equal(updateLearning({}, entry, true)['ielts:7'].level, 1);
+  assert.deepEqual(updateLearning({}, wrongItem('gone', migrated.wrong.gone, 2), true), {});
   assert.equal(wrongItem('tie', migrated.wrong.tie, 1).learningKey, 'tie');
   const both = { [books.sh2024[0].learningKey]: wrongRecord(books.sh2024[0]), [books.sh2024[1].learningKey]: wrongRecord(books.sh2024[1]) };
   assert.equal(normalizeStore({ wrong: both }).wrong['sh2024:9'].item[1], 'v. 打平');
