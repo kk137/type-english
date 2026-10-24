@@ -1,0 +1,530 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BOOKS, CHAPTER_SIZE, EXAMPLES_URL, STORE_KEY, addCounts, clampVolume, dueCount, dueItems, exampleFor, exportPayload, isSentenceText, isSkip, localDay, parseBackup, readStore, recentDays, recordDaily, stableShuffle, streakDays, toItem, topEntries, unmaster, updateLearning } from './learning.js';
+import { useSpeech } from './useSpeech.js';
+import { CompletionDialog, PracticeArea, PracticeHeader, PracticeToolbar, StatsDialog } from './components.jsx';
+
+const HINT_AFTER = 3;
+const freshStats = () => ({ started: 0, ended: 0, correct: 0, wrong: 0, chars: 0 });
+const freshVisit = () => ({ correct: 0, wrong: 0, ms: 0, letters: {}, pairs: {} });
+const ACTIVE_GAP = 5000;
+
+export default function App() {
+  const [store, setStore] = useState(() => {
+    const value = readStore();
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(value)); } catch { /* Migration can remain in memory. */ }
+    return value;
+  });
+  const [data, setData] = useState({ items: [], chapters: [] });
+  const [chapter, setChapter] = useState(0);
+  const [index, setIndex] = useState(0);
+  const [round, setRound] = useState(0);
+  const [typed, setTyped] = useState('');
+  const [sound, setSound] = useState(true);
+  const [keySound, setKeySound] = useState(true);
+  const [showGloss, setShowGloss] = useState(true);
+  const [showPhonetic, setShowPhonetic] = useState(true);
+  const [dictation, setDictation] = useState(false);
+  const [listen, setListen] = useState(false);
+  const [showStats, setShowStats] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [locked, setLocked] = useState(false);
+  const [stats, setStats] = useState(freshStats);
+  const [done, setDone] = useState(false);
+  // 章末弹窗叉掉后先藏起来，底部留一个「查看成绩」入口
+  const [doneHidden, setDoneHidden] = useState(false);
+  const [wrongThisChapter, setWrongThisChapter] = useState([]);
+  const [review, setReview] = useState(null);
+  const [reviewKind, setReviewKind] = useState(null);
+  const [misses, setMisses] = useState(0);
+  const [hint, setHint] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const [reloadKey, setReloadKey] = useState(0);
+  // 连续一遍拼对的词数；≥3 时拼完弹出「连对 N 个」小鼓励
+  const [combo, setCombo] = useState(null);
+  // 正在打字时淡化顶栏；停下 1.5 秒或移动鼠标后恢复
+  const [typing, setTyping] = useState(false);
+  // 例句：所有词库的例句表（一次加载），以及当前词拼完后正在拼的例句
+  const [examples, setExamples] = useState(null);
+  const [example, setExample] = useState(null);
+  // 按住 ↑ 时浅灰显示整句，松手隐藏
+  const [peek, setPeek] = useState(false);
+  const typingTimer = useRef(null);
+  const streakRef = useRef(0);
+  const restoredPosition = useRef(null);
+  const audioContext = useRef(null);
+  const lastErrorSpeak = useRef(0);
+  const visitHadIssue = useRef(false);
+  const visitStats = useRef(freshVisit());
+  const lastKeyAt = useRef(0);
+  // 让切词、切章节或导入数据后，旧的异步完成流程立即失效，避免重复结算。
+  const transitionId = useRef(0);
+  const finishing = useRef(false);
+  const speak = useSpeech(store.accent, sound, store.volume);
+
+  const updateStore = useCallback(change => setStore(current => {
+    const next = typeof change === 'function' ? change(current) : { ...current, ...change };
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(next)); } catch { /* Keep the in-memory session usable. */ }
+    return next;
+  }), []);
+
+  const resetSession = useCallback(() => {
+    transitionId.current += 1;
+    finishing.current = false;
+    lastKeyAt.current = 0;
+    setRound(0); setTyped(''); setLocked(false); setDone(false); setReview(null); setReviewKind(null); setExample(null);
+    setWrongThisChapter([]); setStats(freshStats()); setMisses(0); setHint(false); setDictation(false); setListen(false);
+    streakRef.current = 0; setCombo(null);
+    visitHadIssue.current = false; visitStats.current = freshVisit();
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    setData({ items: [], chapters: [] });
+    resetSession();
+    const saved = store.positions?.[store.book];
+    const rawSavedChapter = Number.isInteger(saved?.chapter) ? saved.chapter : 0;
+    const rawSavedIndex = Number.isInteger(saved?.index) ? saved.index : 0;
+    const savedChapter = Math.max(0, rawSavedChapter);
+    const savedIndex = Math.max(0, rawSavedIndex);
+    restoredPosition.current = saved ? { ...saved, chapter: savedChapter, index: savedIndex } : null;
+    setChapter(savedChapter); setIndex(savedIndex);
+
+    (async () => {
+      if (store.book === 'review') {
+        const items = dueItems(store.learning);
+        if (live) setData({ items, chapters: [{ name: '今日到期', count: items.length }] });
+        return;
+      }
+      if (store.book === 'wrong') {
+        const rows = Object.values(store.wrong).map((row, itemIndex) => toItem(row, 'wrong', itemIndex));
+        if (live) setData({ items: rows, chapters: [{ name: '错题本', count: rows.length }] });
+        return;
+      }
+      const book = BOOKS.find(item => item.id === store.book) || BOOKS[1];
+      const response = await fetch(book.url);
+      if (!response.ok) throw new Error(`词库加载失败：${response.status}`);
+      const json = await response.json();
+      if (!live) return;
+      const loaded = Array.isArray(json) ? (() => {
+        const items = json.map((row, itemIndex) => toItem(row, book.id, itemIndex));
+        return { items, chapters: Array.from({ length: Math.ceil(items.length / CHAPTER_SIZE) }, (_, chapterIndex) => ({ name: `第 ${chapterIndex + 1} 章`, count: Math.min(CHAPTER_SIZE, items.length - chapterIndex * CHAPTER_SIZE) })) };
+      })() : (() => {
+        let itemIndex = 0;
+        const items = json.chapters.flatMap(section => section.rows.map(row => toItem(row, book.id, itemIndex++)));
+        return { items, chapters: json.chapters.map(section => ({ name: section.name, count: section.rows.length })) };
+      })();
+      const safeChapter = Math.min(savedChapter, Math.max(0, loaded.chapters.length - 1));
+      if (safeChapter !== rawSavedChapter || savedIndex !== rawSavedIndex) {
+        restoredPosition.current = { chapter: safeChapter, index: 0 };
+        setChapter(safeChapter); setIndex(0);
+        updateStore(value => ({ ...value, positions: { ...value.positions, [store.book]: { chapter: safeChapter, index: 0, itemId: loaded.items[loaded.chapters.slice(0, safeChapter).reduce((sum, item) => sum + item.count, 0)]?.learningKey } } }));
+      }
+      setData(loaded);
+    })().catch(error => live && setData({ items: [], chapters: [{ name: error.message, count: 0 }] }));
+    return () => { live = false; };
+  }, [store.book, store.book === 'wrong' ? store.wrong : null, reloadKey, resetSession]);
+
+  const rawChapterItems = useMemo(() => {
+    const offset = data.chapters.slice(0, chapter).reduce((sum, item) => sum + item.count, 0);
+    return data.items.slice(offset, offset + (data.chapters[chapter]?.count || 0));
+  }, [data, chapter]);
+
+  const chapterItems = useMemo(() => {
+    if (review) return review;
+    let items = rawChapterItems;
+    if (!['review', 'wrong'].includes(store.book)) {
+      items = items.filter(item => !store.learning?.[item.learningKey]?.mastered);
+    }
+    return store.random ? stableShuffle(items, `${store.book}:${chapter}:${store.shuffleSeed || 0}`) : items;
+    // Learning changes during a chapter must not reorder or remove the word currently being typed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawChapterItems, review, store.book, store.random, store.shuffleSeed, chapter]);
+
+  useEffect(() => {
+    if (!chapterItems.length) return;
+    const saved = restoredPosition.current;
+    if (saved) {
+      const restoredIndex = saved.itemId ? chapterItems.findIndex(item => item.learningKey === saved.itemId) : -1;
+      const fallbackIndex = Math.min(Math.max(saved.index || 0, 0), chapterItems.length - 1);
+      const safeIndex = restoredIndex >= 0 ? restoredIndex : fallbackIndex;
+      const safeItemId = chapterItems[safeIndex]?.learningKey;
+      setIndex(safeIndex);
+      if (safeIndex !== saved.index || safeItemId !== saved.itemId) {
+        updateStore(value => ({ ...value, positions: { ...value.positions, [store.book]: { chapter, index: safeIndex, itemId: safeItemId } } }));
+      }
+      restoredPosition.current = null;
+    } else if (index >= chapterItems.length) {
+      setIndex(0);
+      updateStore(value => ({ ...value, positions: { ...value.positions, [store.book]: { chapter, index: 0, itemId: chapterItems[0]?.learningKey } } }));
+    }
+  }, [chapterItems, index, chapter, store.book, updateStore]);
+
+  useEffect(() => {
+    let live = true;
+    fetch(EXAMPLES_URL).then(response => (response.ok ? response.json() : null))
+      .then(json => { if (live && json && typeof json === 'object') setExamples(json); })
+      .catch(() => { /* 没有例句表时只练单词 */ });
+    return () => { live = false; };
+  }, []);
+
+  const current = chapterItems[index];
+  // 例句阶段：要敲的是例句，单词本身的学习记录在进入例句前已经结算
+  const expected = example ? example.en : (current?.en || '');
+  const sentenceLike = Boolean(example) || isSentenceText(expected);
+  const mode = store.book === 'review' ? 'due' : (reviewKind || 'normal');
+
+  useEffect(() => { if (current) speak(current.en); }, [data]);
+  useEffect(() => { if (!stats.started || done) return undefined; const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, [stats.started, done]);
+  useEffect(() => { setMisses(0); setHint(false); }, [index, round, chapter, store.book]);
+  useEffect(() => { if (!done) setDoneHidden(false); }, [done]);
+
+  const savePosition = useCallback((nextChapter, nextIndex, itemId) => {
+    if (['review', 'wrong'].includes(store.book) || review) return;
+    updateStore(value => ({ ...value, positions: { ...value.positions, [store.book]: { chapter: nextChapter, index: nextIndex, itemId } } }));
+  }, [store.book, review, updateStore]);
+
+  const resetRound = useCallback((nextIndex = index, nextRound = 0, announce = true) => {
+    transitionId.current += 1;
+    finishing.current = false;
+    lastKeyAt.current = 0;
+    setIndex(nextIndex); setRound(nextRound); setTyped(''); setLocked(false); setExample(null);
+    if (nextRound === 0) {
+      visitHadIssue.current = false; visitStats.current = freshVisit();
+      savePosition(chapter, nextIndex, chapterItems[nextIndex]?.learningKey);
+    }
+    if (announce) {
+      const item = chapterItems[nextIndex];
+      if (item) speak(item.en);
+    }
+  }, [index, savePosition, chapter, chapterItems, speak]);
+
+  const beep = useCallback(good => {
+    if (!keySound) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      audioContext.current ||= new AudioCtx();
+      const oscillator = audioContext.current.createOscillator();
+      const gain = audioContext.current.createGain();
+      oscillator.type = good ? 'triangle' : 'sawtooth';
+      oscillator.frequency.value = good ? 760 : 160;
+      gain.gain.setValueAtTime(0.06, audioContext.current.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioContext.current.currentTime + 0.08);
+      oscillator.connect(gain).connect(audioContext.current.destination);
+      oscillator.start(); oscillator.stop(audioContext.current.currentTime + 0.08);
+    } catch { /* Audio feedback is optional. */ }
+  }, [keySound]);
+
+  const recordResult = useCallback((item, success) => {
+    if (!item) return;
+    updateStore(value => ({ ...value, learning: updateLearning(value.learning || {}, item, success) }));
+  }, [updateStore]);
+
+  const addWrong = useCallback(item => {
+    if (!item) return;
+    setWrongThisChapter(words => words.includes(item.en) ? words : [...words, item.en]);
+    updateStore(value => {
+      const key = item.en.toLowerCase();
+      const row = [item.en, item.zh, item.us, item.uk];
+      const existing = value.wrong[key];
+      if (Array.isArray(existing) && row.every((field, index) => existing[index] === field)) return value;
+      return { ...value, wrong: { ...value.wrong, [key]: row } };
+    });
+  }, [updateStore]);
+
+  // 一次访问（×N 的所有轮次）结束时，把按键、时长、易错字母写进当天统计。
+  const flushVisit = useCallback((item, words) => {
+    const visit = visitStats.current;
+    visitStats.current = freshVisit();
+    updateStore(value => ({
+      ...value,
+      daily: recordDaily(value.daily, { words, correct: visit.correct, wrong: visit.wrong, ms: visit.ms }),
+      letterErrors: addCounts(value.letterErrors, visit.letters),
+      pairErrors: addCounts(value.pairErrors, visit.pairs),
+      missCount: visit.wrong && item ? addCounts(value.missCount, { [item.en.toLowerCase()]: 1 }) : value.missCount,
+    }));
+  }, [updateStore]);
+
+  const finishWord = useCallback(async () => {
+    if (finishing.current) return;
+    finishing.current = true;
+    const id = ++transitionId.current;
+    const completedItem = current;
+    const successfulVisit = !visitHadIssue.current;
+    lastKeyAt.current = 0;
+    setLocked(true);
+    await Promise.all([speak(expected), new Promise(resolve => setTimeout(resolve, 400))]);
+    if (id !== transitionId.current) return;
+    const goNext = () => {
+      if (index + 1 < chapterItems.length) resetRound(index + 1, 0, true);
+      else { finishing.current = false; setLocked(false); setExample(null); setStats(value => ({ ...value, ended: Date.now() })); setDone(true); }
+    };
+    if (example) {
+      // 例句拼完：只记当天按键统计，不影响单词掌握度
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      if (id !== transitionId.current) return;
+      flushVisit(completedItem, 0);
+      goNext();
+      return;
+    }
+    const moreRounds = round + 1 < store.repeat;
+    await new Promise(resolve => setTimeout(resolve, moreRounds ? 300 : 1000));
+    if (id !== transitionId.current) return;
+    if (moreRounds) {
+      resetRound(index, round + 1, false);
+    } else {
+      recordResult(completedItem, successfulVisit);
+      flushVisit(completedItem, 1);
+      streakRef.current = successfulVisit ? streakRef.current + 1 : 0;
+      setCombo(streakRef.current >= 3 ? { count: streakRef.current, id: Date.now() } : null);
+      const next = store.example ? exampleFor(examples, completedItem) : null;
+      if (next) {
+        // 单词按设定遍数拼完，接着拼一句含这个词的例句
+        await new Promise(resolve => setTimeout(resolve, 300));
+        if (id !== transitionId.current) return;
+        transitionId.current += 1;
+        finishing.current = false;
+        setExample(next); setTyped(''); setLocked(false); setMisses(0); setHint(false);
+        speak(next.en);
+        return;
+      }
+      goNext();
+    }
+  }, [current, example, examples, store.example, recordResult, flushVisit, speak, expected, round, store.repeat, resetRound, index, chapterItems.length]);
+
+  const skipCurrent = useCallback(() => {
+    if (!current || locked || finishing.current) return;
+    transitionId.current += 1;
+    lastKeyAt.current = 0;
+    if (example) {
+      // 跳过例句：单词已经结算过，直接下一个词
+      flushVisit(current, 0);
+      if (index + 1 < chapterItems.length) resetRound(index + 1);
+      else { setExample(null); setStats(value => ({ ...value, ended: Date.now() })); setDone(true); }
+      return;
+    }
+    visitHadIssue.current = true;
+    streakRef.current = 0; setCombo(null);
+    addWrong(current); recordResult(current, false); flushVisit(current, 0);
+    if (index + 1 < chapterItems.length) resetRound(index + 1);
+    else { setStats(value => ({ ...value, ended: Date.now() })); setDone(true); }
+  }, [current, example, locked, addWrong, recordResult, flushVisit, index, chapterItems.length, resetRound]);
+
+  useEffect(() => {
+    const onKey = event => {
+      if (!current || done || showStats || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(event.target?.tagName) || event.target?.isContentEditable) return;
+      // Tab 是重听键：必须阻止浏览器把焦点移到下拉框/按钮，否则之后敲字母会被忽略。
+      // 焦点已在控件上时上一行已返回，键盘用户仍可用 Tab 在控件间切换。
+      if (event.key === 'Tab') { event.preventDefault(); if (!locked && !finishing.current) speak(expected, true); return; }
+      if (locked || finishing.current) return;
+      if (event.key === 'ArrowUp') { event.preventDefault(); if (sentenceLike) setPeek(true); return; }
+      if (event.key === 'Enter') { event.preventDefault(); visitHadIssue.current = true; setHint(true); return; }
+      if (event.key === 'Escape') { event.preventDefault(); skipCurrent(); return; }
+      if (event.key.length !== 1) return;
+      event.preventDefault();
+      setTyping(true); clearTimeout(typingTimer.current);
+      typingTimer.current = setTimeout(() => setTyping(false), 1500);
+      let prefix = typed;
+      while (prefix.length < expected.length && isSkip(expected[prefix.length])) prefix += expected[prefix.length];
+      const wanted = expected[prefix.length];
+      const keyAt = Date.now();
+      if (lastKeyAt.current) visitStats.current.ms += Math.min(keyAt - lastKeyAt.current, ACTIVE_GAP);
+      lastKeyAt.current = keyAt;
+      if (event.key.toLowerCase() === wanted?.toLowerCase()) {
+        beep(true); setMisses(0); visitStats.current.correct += 1;
+        if (store.hintMode) visitHadIssue.current = true;
+        let next = prefix + wanted;
+        while (next.length < expected.length && isSkip(expected[next.length])) next += expected[next.length];
+        // 句子里的整词提示要等这个词敲完才消失；单词的字母提示敲对一个就消失
+        if (!sentenceLike || next.length >= expected.length || expected[next.length - 1] === ' ') setHint(false);
+        setTyped(next);
+        setStats(value => ({ ...value, started: value.started || Date.now(), correct: value.correct + 1, chars: value.chars + 1 }));
+        setNow(Date.now());
+        if (next.length === expected.length) finishWord();
+      } else if (!isSkip(event.key)) {
+        beep(false); visitHadIssue.current = true;
+        if (wanted) {
+          const visit = visitStats.current;
+          const letter = wanted.toLowerCase();
+          const previous = prefix[prefix.length - 1];
+          visit.wrong += 1;
+          visit.letters[letter] = (visit.letters[letter] || 0) + 1;
+          if (previous && /[a-z]/i.test(previous)) {
+            const pair = (previous + wanted).toLowerCase();
+            visit.pairs[pair] = (visit.pairs[pair] || 0) + 1;
+          }
+        }
+        setMisses(value => { if (value + 1 >= HINT_AFTER) { visitHadIssue.current = true; setHint(true); } return value + 1; });
+        if (!isSentenceText(expected) && Date.now() - lastErrorSpeak.current > 1500) {
+          lastErrorSpeak.current = Date.now(); speak(expected);
+        }
+        setStats(value => ({ ...value, started: value.started || Date.now(), wrong: value.wrong + 1 }));
+        setNow(Date.now());
+        if (!example) addWrong(current);
+      }
+    };
+    const onKeyUp = event => { if (event.key === 'ArrowUp') setPeek(false); };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKeyUp);
+    const onBlur = () => setPeek(false);
+    window.addEventListener('blur', onBlur);
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onKeyUp); window.removeEventListener('blur', onBlur); };
+  }, [sentenceLike, current, example, done, showStats, expected, typed, locked, speak, skipCurrent, beep, finishWord, addWrong, store.hintMode]);
+
+  useEffect(() => {
+    if (!typing) return undefined;
+    const wake = () => { clearTimeout(typingTimer.current); setTyping(false); };
+    window.addEventListener('mousemove', wake);
+    return () => window.removeEventListener('mousemove', wake);
+  }, [typing]);
+  useEffect(() => () => clearTimeout(typingTimer.current), []);
+
+  const elapsed = stats.started ? Math.floor(((stats.ended || now) - stats.started) / 1000) : 0;
+  const accuracy = stats.correct + stats.wrong ? Math.round(stats.correct / (stats.correct + stats.wrong) * 100) : null;
+  const wpm = elapsed > 3 ? Math.round(stats.chars / 5 / (elapsed / 60)) : 0;
+  const todayDue = dueCount(store.learning, now);
+  const books = BOOKS;
+
+  const selectBook = id => {
+    if (locked || finishing.current) return;
+    transitionId.current += 1;
+    updateStore(value => ({ ...value, book: id }));
+  };
+  const selectChapter = value => {
+    if (locked || finishing.current) return;
+    const offset = data.chapters.slice(0, value).reduce((sum, item) => sum + item.count, 0);
+    const item = data.items[offset];
+    resetSession(); setChapter(value); setIndex(0);
+    savePosition(value, 0, item?.learningKey);
+    if (item) speak(item.en);
+  };
+
+  const toggleRandom = () => {
+    restoredPosition.current = { index, itemId: current?.learningKey };
+    updateStore(value => ({ ...value, random: !value.random, shuffleSeed: (Number(value.shuffleSeed) || 0) + 1 }));
+  };
+
+  // 「提示」按钮是开关：开着时每个字母都直接亮出来（适合刚开始学），再点一下关掉
+  // 关着时，回车或连错 3 次仍会临时提示当前这一个字母
+  const toggleHintMode = () => {
+    if (store.hintMode) setHint(false);
+    else if (current) visitHadIssue.current = true;
+    updateStore(value => ({ ...value, hintMode: !value.hintMode }));
+  };
+
+  const beginPractice = (items, kind) => {
+    if (!items.length || locked || finishing.current) return;
+    transitionId.current += 1;
+    finishing.current = false;
+    lastKeyAt.current = 0;
+    setReview(items); setReviewKind(kind); setIndex(0); setRound(0); setTyped(''); setLocked(false);
+    setDone(false); setExample(null); setWrongThisChapter([]); setStats(freshStats()); setDictation(kind === 'dictation'); setListen(kind === 'listen');
+    visitHadIssue.current = false; visitStats.current = freshVisit(); speak(items[0].en);
+  };
+  const startWrongReview = () => {
+    const pool = reviewKind === 'wrong' ? review : chapterItems;
+    beginPractice((pool || []).filter(item => wrongThisChapter.includes(item.en)), 'wrong');
+  };
+  const startDictation = () => beginPractice(rawChapterItems, 'dictation');
+  const toggleDictation = () => {
+    if (!current && rawChapterItems.length) startDictation();
+    else setDictation(value => !value);
+  };
+  const startListen = () => beginPractice(rawChapterItems, 'listen');
+  const toggleListen = () => {
+    if (!current && rawChapterItems.length) { startListen(); return; }
+    setListen(value => { if (!value && current) speak(expected, true); return !value; });
+  };
+  const exitReview = () => { resetSession(); setIndex(0); savePosition(chapter, 0, rawChapterItems[0]?.learningKey); };
+  const restartChapter = () => { setDone(false); setStats(freshStats()); setWrongThisChapter([]); resetRound(0); };
+  const toggleFavourite = () => current && updateStore(value => {
+    const wrong = { ...value.wrong }; const key = current.en.toLowerCase();
+    if (wrong[key]) delete wrong[key]; else wrong[key] = [current.en, current.zh, current.us, current.uk];
+    return { ...value, wrong };
+  });
+
+  const today = store.daily?.[localDay(now)] || {};
+  const streak = streakDays(store.daily, store.goal, now);
+  const learningRecords = Object.entries(store.learning || {});
+  const statsView = useMemo(() => {
+    if (!showStats) return null;
+    const pairTop = topEntries(store.pairErrors, 8);
+    const letterTop = topEntries(store.letterErrors, 8);
+    const targets = (pairTop.length ? pairTop : letterTop).slice(0, 3).map(([key]) => key);
+    const letterPool = targets.length ? data.items.filter(item => !store.learning?.[item.learningKey]?.mastered
+      && targets.some(target => item.en.toLowerCase().includes(target))) : [];
+    const levels = Array(7).fill(0);
+    learningRecords.forEach(([, record]) => { levels[record.mastered ? 6 : Math.min(record.level || 0, 5)] += 1; });
+    const masteredList = learningRecords.filter(([, record]) => record.mastered && record.item)
+      .map(([key, record]) => ({ key, en: record.item[0], zh: record.item[1], book: BOOKS.find(book => book.id === record.book)?.name || record.book, dueDay: record.dueDay }))
+      .sort((a, b) => a.en.localeCompare(b.en));
+    return { days: recentDays(store.daily, 14, now), pairTop, letterTop, targets, letterPool, levels, masteredList, missTop: topEntries(store.missCount, 10) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showStats, store.daily, store.pairErrors, store.letterErrors, store.learning, store.missCount, data.items]);
+
+  const startLetterPractice = () => {
+    const items = stableShuffle(statsView?.letterPool || [], `letters:${Date.now()}`).slice(0, CHAPTER_SIZE);
+    if (!items.length) return;
+    setShowStats(false); beginPractice(items, 'letters');
+  };
+  const exportData = () => {
+    const blob = new Blob([JSON.stringify(exportPayload(store), null, 2)], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `敲英语-学习记录-${localDay()}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    setNotice('已导出学习记录，请把文件保存好');
+  };
+  const importData = async file => {
+    if (!file) return;
+    try {
+      const restored = parseBackup(await file.text());
+      const words = Object.keys(restored.learning).length;
+      if (!window.confirm(`备份里有 ${words} 个词的学习记录。导入会覆盖当前浏览器里的全部进度，确定吗？`)) return;
+      resetSession();
+      updateStore(() => restored);
+      setReloadKey(value => value + 1);
+      setShowStats(false);
+      setNotice(`导入成功：${words} 个词的学习记录`);
+    } catch (error) {
+      setNotice(`导入失败：${error.message}`);
+    }
+  };
+
+  const emptyText = store.book === 'wrong' ? '错题本是空的'
+    : store.book === 'review' ? '今天没有到期词汇，去学一点新词吧'
+      : rawChapterItems.length && !chapterItems.length ? '本章词汇都已掌握，可以选择默写或下一章' : '词库加载中…';
+
+  return <div className={`app theme-${store.theme} ${dictation ? 'dictation' : ''} ${listen ? 'listen' : ''} ${typing ? 'typing' : ''}`}>
+    <PracticeHeader books={books} book={store.book} chapters={data.chapters} chapter={chapter} store={store}
+      stats={{ time: `${String(Math.floor(elapsed / 60)).padStart(2, '0')}:${String(elapsed % 60).padStart(2, '0')}`, wpm, accuracy, wrong: stats.wrong }}
+      due={todayDue} todayWords={today.words || 0} goal={store.goal} streak={streak}
+      onStats={() => { setNotice(''); setShowStats(true); }} onBook={selectBook} onChapter={selectChapter}
+      onTheme={() => updateStore(value => ({ ...value, theme: value.theme === 'light' ? 'dark' : 'light' }))} />
+    <PracticeArea items={chapterItems} index={index} combo={combo} current={current} example={example} peek={peek} expected={expected} typed={typed} hint={hint || store.hintMode} hintTip={hint} dictation={dictation} listen={listen} accent={store.accent}
+      record={current ? store.learning?.[current.learningKey] : null}
+      showGloss={showGloss} showPhonetic={showPhonetic} segment={store.segment} repeat={store.repeat} round={round} mode={mode}
+      onSpeak={() => speak(expected, true)} emptyText={emptyText} />
+    <PracticeToolbar sound={sound} keySound={keySound} showGloss={showGloss} showPhonetic={showPhonetic} dictation={dictation} listen={listen} onListen={toggleListen}
+      store={store} hint={store.hintMode} favourite={Boolean(current && store.wrong[current.en.toLowerCase()])} index={index} total={chapterItems.length}
+      onPrevious={() => { if (!locked && !finishing.current) resetRound(Math.max(0, index - 1)); }} onSound={() => setSound(value => !value)}
+      onAccent={() => updateStore(value => ({ ...value, accent: value.accent === 'us' ? 'uk' : 'us' }))}
+      onKeySound={() => setKeySound(value => !value)} onGloss={() => setShowGloss(value => !value)}
+      onPhonetic={() => setShowPhonetic(value => !value)} onDictation={toggleDictation}
+      onRandom={toggleRandom}
+      onRepeat={repeat => updateStore(value => ({ ...value, repeat }))}
+      onVolume={volume => updateStore(value => ({ ...value, volume: clampVolume(volume, value.volume) }))}
+      onSegment={() => updateStore(value => ({ ...value, segment: !value.segment }))} onHint={toggleHintMode}
+      onExample={() => updateStore(value => ({ ...value, example: !value.example }))}
+      onFavourite={toggleFavourite} onNext={skipCurrent} />
+    {done && doneHidden && <button className="done-pill" onClick={() => setDoneHidden(false)}>🎉 本章已完成 · 查看成绩</button>}
+    {done && !doneHidden && <CompletionDialog onClose={() => setDoneHidden(true)} mode={mode} wpm={wpm} accuracy={accuracy} wrongCount={stats.wrong} wrongWords={wrongThisChapter}
+      canNext={chapter + 1 < data.chapters.length} onReviewWrong={startWrongReview} onDictation={startDictation} onListen={startListen}
+      onReturn={exitReview} onRestart={restartChapter} onNext={() => selectChapter(chapter + 1)} />}
+    {showStats && statsView && <StatsDialog view={statsView} today={today} goal={store.goal} streak={streak} notice={notice}
+      onGoal={goal => updateStore(value => ({ ...value, goal }))}
+      onUnmaster={key => updateStore(value => ({ ...value, learning: unmaster(value.learning, key) }))}
+      onLetterPractice={startLetterPractice} onExport={exportData} onImport={importData} onClose={() => setShowStats(false)} />}
+  </div>;
+}

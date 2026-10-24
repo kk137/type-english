@@ -1,0 +1,294 @@
+export const BOOKS = [
+  { id: 'review', name: '今日复习' },
+  { id: 'sh2024', name: '上海新版六年级上册（2024 · 287）', url: '/dicts/shanghai-6a-2024.json' },
+  { id: 'sh2024p', name: '上海新版六上 · 词组与句子（125）', url: '/dicts/shanghai-6a-2024-phrases.json' },
+  { id: 'ielts', name: '新东方雅思词汇（3575）', url: '/dicts/ielts-xdf.json' },
+  { id: 'ieltss', name: '新东方雅思词汇 · 例句（3538）', url: '/dicts/ielts-xdf-sentences.json' },
+  { id: 'wrong', name: '错题本' },
+];
+
+export const CHAPTER_SIZE = 20;
+export const STORE_KEY = 'type-english-react-v1';
+export const REVIEW_INTERVALS = [1, 2, 4, 7, 15];
+
+export const GOALS = [20, 50, 100, 200];
+
+export const VOLUME_MIN = 0;
+export const VOLUME_MAX = 100;
+export const VOLUME_DEFAULT = 80;
+
+/** 把备份或控件里的音量收成 0–100 的整数；无效值回落到默认 80。 */
+export function clampVolume(value, fallback = VOLUME_DEFAULT) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(VOLUME_MAX, Math.max(VOLUME_MIN, Math.round(number)));
+}
+
+const initialStore = {
+  book: 'sh2024', positions: {}, wrong: {}, learning: {}, accent: 'us', volume: VOLUME_DEFAULT, repeat: 1, random: false, segment: true, hintMode: false, example: true, shuffleSeed: 0,
+  theme: window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark',
+  goal: 50, daily: {}, letterErrors: {}, pairErrors: {}, missCount: {},
+};
+
+const asObject = value => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
+const validRow = row => Array.isArray(row) && typeof row[0] === 'string' && row[0].trim() && typeof row[1] === 'string';
+const rowMap = value => Object.fromEntries(Object.entries(asObject(value)).filter(([, row]) => validRow(row)));
+const learningMap = value => Object.fromEntries(Object.entries(asObject(value))
+  .filter(([, record]) => record && typeof record === 'object' && !Array.isArray(record) && validRow(record.item)));
+const countMap = value => Object.fromEntries(Object.entries(asObject(value))
+  .filter(([, count]) => Number.isFinite(count) && count > 0));
+
+/** 补齐字段并清理异常值；读取本地存储和导入备份共用。 */
+export function normalizeStore(saved) {
+  const value = asObject(saved);
+  return {
+    ...initialStore, ...value,
+    book: BOOKS.some(book => book.id === value.book) ? value.book : initialStore.book,
+    positions: asObject(value.positions), wrong: rowMap(value.wrong), learning: learningMap(value.learning),
+    accent: ['us', 'uk'].includes(value.accent) ? value.accent : initialStore.accent,
+    volume: clampVolume(value.volume, initialStore.volume),
+    repeat: [1, 3, 5].includes(value.repeat) ? value.repeat : initialStore.repeat,
+    random: typeof value.random === 'boolean' ? value.random : initialStore.random,
+    segment: typeof value.segment === 'boolean' ? value.segment : initialStore.segment,
+    hintMode: typeof value.hintMode === 'boolean' ? value.hintMode : initialStore.hintMode,
+    example: typeof value.example === 'boolean' ? value.example : initialStore.example,
+    shuffleSeed: Number.isSafeInteger(value.shuffleSeed) && value.shuffleSeed >= 0 ? value.shuffleSeed : initialStore.shuffleSeed,
+    theme: ['light', 'dark'].includes(value.theme) ? value.theme : initialStore.theme,
+    daily: asObject(value.daily), letterErrors: countMap(value.letterErrors), pairErrors: countMap(value.pairErrors),
+    missCount: countMap(value.missCount),
+    goal: GOALS.includes(value.goal) ? value.goal : initialStore.goal,
+  };
+}
+
+export function readStore() {
+  try {
+    return normalizeStore(JSON.parse(localStorage.getItem(STORE_KEY) || '{}'));
+  } catch {
+    return normalizeStore({});
+  }
+}
+
+export function exportPayload(store, now = Date.now()) {
+  return { app: 'type-english', version: 1, exportedAt: new Date(now).toISOString(), data: store };
+}
+
+/** 解析备份文件；不是本应用的备份时抛出中文错误。 */
+export function parseBackup(text) {
+  let json;
+  try { json = JSON.parse(text); } catch { throw new Error('文件不是有效的 JSON'); }
+  const data = json?.app === 'type-english' && json.version === 1 ? json.data : null;
+  if (!data || typeof data !== 'object' || Array.isArray(data)
+    || !data.learning || typeof data.learning !== 'object' || Array.isArray(data.learning)) {
+    throw new Error('这不是敲英语导出的备份文件');
+  }
+  return normalizeStore(data);
+}
+
+export function toItem(row, book = '', sourceIndex = 0, learningKey = '') {
+  return {
+    en: row[0].trim(), zh: row[1], us: row[2] || '', uk: row[3] || '',
+    gloss: Array.isArray(row[4]) ? row[4] : null,   // 逐词中文，与 en.split(' ') 一一对应
+    sourceBook: book, sourceIndex, learningKey: learningKey || `${book}:${sourceIndex}`,
+  };
+}
+
+export function localDay(value = Date.now()) {
+  const date = value instanceof Date ? value : new Date(value);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function addLocalDays(now, days) {
+  const date = new Date(now);
+  date.setHours(12, 0, 0, 0);
+  date.setDate(date.getDate() + days);
+  return localDay(date);
+}
+
+function recordDueDay(record) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(record?.dueDay)) return record.dueDay;
+  if (Number.isFinite(record?.due)) return localDay(record.due);
+  return '9999-12-31';
+}
+
+export function dueItems(learning, now = Date.now()) {
+  const today = localDay(now);
+  return Object.entries(learning || {})
+    .filter(([, record]) => record?.item && recordDueDay(record) <= today)
+    .sort((a, b) => recordDueDay(a[1]).localeCompare(recordDueDay(b[1])))
+    .map(([key, record]) => toItem(record.item, record.book, record.sourceIndex, key));
+}
+
+export function dueCount(learning, now = Date.now()) {
+  const today = localDay(now);
+  return Object.values(learning || {}).reduce((count, record) => count + (validRow(record?.item) && recordDueDay(record) <= today ? 1 : 0), 0);
+}
+
+export function updateLearning(learning, item, success, now = Date.now()) {
+  if (!item?.learningKey || !item.sourceBook || item.sourceBook === 'wrong') return learning;
+  const previous = learning[item.learningKey] || {};
+  const today = localDay(now);
+  const alreadySucceededToday = previous.lastSuccessDay === today;
+  const streak = success && !alreadySucceededToday ? (previous.streak || 0) + 1 : success ? (previous.streak || 0) : 0;
+  const level = success && !alreadySucceededToday
+    ? Math.min((previous.level || 0) + 1, REVIEW_INTERVALS.length)
+    : success ? (previous.level || 0) : 0;
+  const interval = REVIEW_INTERVALS[Math.max(0, level - 1)] || REVIEW_INTERVALS[0];
+  return {
+    ...learning,
+    [item.learningKey]: {
+      book: item.sourceBook,
+      sourceIndex: item.sourceIndex,
+      item: [item.en, item.zh, item.us, item.uk, item.gloss],
+      streak,
+      level,
+      mastered: streak >= 3,
+      dueDay: addLocalDays(now, success ? interval : 1),
+      lastSeen: now,
+      lastSuccessDay: success ? today : previous.lastSuccessDay,
+      attempts: (previous.attempts || 0) + 1,
+    },
+  };
+}
+
+/** 手动取消掌握：重新从 1 天间隔开始，今天即到期。 */
+export function unmaster(learning, key, now = Date.now()) {
+  const record = learning?.[key];
+  if (!record) return learning;
+  return { ...learning, [key]: { ...record, mastered: false, streak: 0, level: 0, dueDay: localDay(now) } };
+}
+
+const DAILY_KEEP = 400;
+
+/** 累加当天的练习量：words 完成词数，correct/wrong 按键数，ms 有效练习时长。 */
+export function recordDaily(daily, delta, now = Date.now()) {
+  const day = localDay(now);
+  const previous = daily?.[day] || {};
+  const next = { ...daily, [day]: {
+    words: (previous.words || 0) + (delta.words || 0),
+    correct: (previous.correct || 0) + (delta.correct || 0),
+    wrong: (previous.wrong || 0) + (delta.wrong || 0),
+    ms: (previous.ms || 0) + (delta.ms || 0),
+  } };
+  const days = Object.keys(next).sort();
+  days.slice(0, Math.max(0, days.length - DAILY_KEEP)).forEach(key => delete next[key]);
+  return next;
+}
+
+function shiftDay(now, days) {
+  const date = new Date(now);
+  date.setHours(12, 0, 0, 0);
+  date.setDate(date.getDate() + days);
+  return localDay(date);
+}
+
+/** 连续达标天数；今天还没达标时从昨天往前数，不会因为早上还没练就清零。 */
+export function streakDays(daily, goal, now = Date.now()) {
+  const met = day => (daily?.[day]?.words || 0) >= goal;
+  let offset = met(localDay(now)) ? 0 : -1;
+  let count = 0;
+  while (met(shiftDay(now, offset))) { count += 1; offset -= 1; }
+  return count;
+}
+
+export function recentDays(daily, count = 14, now = Date.now()) {
+  return Array.from({ length: count }, (_, index) => {
+    const day = shiftDay(now, index - count + 1);
+    const record = daily?.[day] || {};
+    const keys = (record.correct || 0) + (record.wrong || 0);
+    return { day, words: record.words || 0, ms: record.ms || 0, accuracy: keys ? Math.round(record.correct / keys * 100) : null };
+  });
+}
+
+export function addCounts(target, counts) {
+  const next = { ...target };
+  Object.entries(counts).forEach(([key, value]) => { next[key] = (next[key] || 0) + value; });
+  return next;
+}
+
+export function topEntries(map, count = 8) {
+  return Object.entries(map || {}).sort((a, b) => b[1] - a[1]).slice(0, count);
+}
+
+function hash(text) {
+  let value = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    value ^= text.charCodeAt(i);
+    value = Math.imul(value, 16777619);
+  }
+  return value >>> 0;
+}
+
+export function stableShuffle(items, seed) {
+  return [...items].sort((a, b) => hash(`${seed}:${a.learningKey}`) - hash(`${seed}:${b.learningKey}`));
+}
+
+export const isSkip = ch => !/[a-z0-9]/i.test(ch);
+export const isSentenceText = text => /[.?!,]/.test(text) || text.split(' ').length > 4;
+
+/** 按空格切词，记下每个词在整句里的起止位置（end 不含）。 */
+export function tokenize(text) {
+  const tokens = [];
+  let start = 0;
+  text.split(' ').forEach(word => { tokens.push({ text: word, start, end: start + word.length }); start += word.length + 1; });
+  return tokens;
+}
+
+export const SEGMENT_MIN_WORDS = 10;   // 10 个词及以上的句子才分段
+const SEGMENT_SIZE = 8;
+/** 长句分段：每段约 8 个词，优先在逗号等标点后断开，最后一段不少于 3 个词。返回 [{from, to}] 词下标区间。 */
+export function splitSegments(tokens) {
+  const n = tokens.length;
+  if (n < SEGMENT_MIN_WORDS) return [{ from: 0, to: n }];
+  const size = Math.ceil(n / Math.ceil(n / SEGMENT_SIZE));
+  const segments = [];
+  let from = 0;
+  for (let i = 0; i < n; i += 1) {
+    const count = i - from + 1;
+    const left = n - i - 1;
+    const punct = k => k < n && /[,;:.!?]["']?$/.test(tokens[k].text);
+    // 到了目标长度时，如果后面 1～2 个词内有标点，就再等等，在标点处断开
+    const soonPunct = (punct(i + 1) && left - 1 >= 3) || (punct(i + 2) && left - 2 >= 3);
+    const cut = (punct(i) && count >= Math.max(3, size - 2)) || (count >= size && !soonPunct) || count >= size + 2;
+    if (left >= 3 && cut) { segments.push({ from, to: i + 1 }); from = i + 1; }
+  }
+  if (from < n) segments.push({ from, to: n });
+  return segments;
+}
+
+/** 当前正在敲的段：第一个还没敲完的段；全部敲完时停在最后一段。 */
+export function currentSegment(segments, tokens, typedLength) {
+  const index = segments.findIndex(segment => typedLength < tokens[segment.to - 1].end);
+  return index < 0 ? segments.length - 1 : index;
+}
+
+export const EXAMPLES_URL = '/dicts/examples.json';
+/** 单词拼完后的例句：按词库查，错题本/复习里的词按来源词库查，查不到再找其他词库。句子本身不配例句。 */
+export function exampleFor(examples, item) {
+  if (!examples || !item || isSentenceText(item.en)) return null;
+  const key = item.en.toLowerCase();
+  const row = examples[item.sourceBook]?.[key] || Object.values(examples).map(map => map?.[key]).find(Boolean);
+  return Array.isArray(row) && typeof row[0] === 'string' && row[0].trim() ? { en: row[0].trim(), zh: row[1] || '', source: row[2] || '', gloss: Array.isArray(row[3]) ? row[3] : null,
+    // row[4] = [词性, 句中意思, 是否在词表释义里]（雅思真题句可能用词表外的意思，照实标出）
+    sense: Array.isArray(row[4]) && row[4][1] ? { pos: row[4][0] || '', text: row[4][1], inList: row[4][2] !== false } : null } : null;
+}
+
+/** 例句里哪些词是目标词（含 cancelled、duties 这类变形），用来高亮。 */
+export function targetTokens(tokens, word) {
+  const parts = (word || '').toLowerCase().split(' ').filter(Boolean);
+  const clean = text => text.toLowerCase().replace(/[^a-z0-9'-]/g, '');
+  const stem = part => (/[ey]$/.test(part) ? part.slice(0, -1) : part);   // duty→duties、cancel→cancelled
+  const hit = new Set();
+  tokens.forEach((token, index) => {
+    const text = clean(token.text);
+    if (parts.length === 1) {
+      const target = parts[0];
+      if (text === target || (target.length > 3 && text.startsWith(stem(target)))) hit.add(index);
+    } else if (parts.every((part, offset) => clean(tokens[index + offset]?.text || '') === part)) {
+      parts.forEach((_, offset) => hit.add(index + offset));
+    }
+  });
+  return hit;
+}

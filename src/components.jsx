@@ -1,0 +1,271 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { GOALS, REVIEW_INTERVALS, currentSegment, isSentenceText, isSkip, splitSegments, targetTokens, tokenize } from './learning.js';
+
+export function PracticeHeader({ books, book, chapters, chapter, store, stats, due, todayWords, goal, streak, onStats, onBook, onChapter, onTheme }) {
+  return <header>
+    <select aria-label="词库" value={book} onChange={event => onBook(event.target.value)}>
+      {books.map(item => <option key={item.id} value={item.id}>{item.name}{item.id === 'review' ? `（${due}）` : ''}</option>)}
+    </select>
+    <select aria-label="章节" value={chapter} onChange={event => onChapter(Number(event.target.value))}>
+      {chapters.map((item, index) => <option key={`${item.name}-${index}`} value={index}>{item.name}（{item.count}）</option>)}
+    </select>
+    <span className="spacer" />
+    <button className={`chip goal ${todayWords >= goal ? 'met' : ''}`} onClick={onStats} title="今日完成 / 每日目标，点击查看统计">
+      🎯 今日 {todayWords}/{goal}{streak > 0 && ` · 🔥${streak} 天`}
+      <i style={{ width: `${Math.min(100, todayWords / goal * 100)}%` }} />
+    </button>
+    <span className="chip ok" title="本章正确率">✔ 正确率 {stats.accuracy ?? '--'}{stats.accuracy !== null && '%'}</span>
+    <span className="chip err" title="本章错误次数">✘ 错 {stats.wrong}</span>
+    <span className="chip plain" title="本章用时">⏱ {stats.time}</span>
+    <button className="head-btn" onClick={onStats} title="学习统计、掌握情况、备份">📊 统计</button>
+    <button className="head-btn" onClick={onTheme} title={store.theme === 'light' ? '切换到深色模式' : '切换到浅色模式'} aria-label="切换深色 / 浅色模式">{store.theme === 'light' ? '🌙' : '☀️'}</button>
+  </header>;
+}
+
+// ghost：普通模式下没敲的字母占位但不显示（保留词长），提示时才亮出当前字母
+// faint：按住 ↑ 看整句 / 整词提示时，没敲的字母浅灰显示
+function Letter({ letter, index, typed, hint, conceal, ghost, faint }) {
+  const isCurrent = index === typed.length;
+  const covered = index >= typed.length && !(hint && isCurrent) && !isSkip(letter);
+  const hidden = conceal && covered && !faint;
+  return <span className={`${index < typed.length ? 'done' : ''} ${isCurrent ? 'current' : ''} ${hint && isCurrent ? 'reveal' : ''} ${faint && covered ? 'faint' : ghost && covered ? 'ghost' : ''}`}>{hidden ? '•' : letter}</span>;
+}
+
+// 词组和句子：每个词一条下划线槽，槽下写这个词的中文；长句分段，一次只显示一段
+function SlotLine({ expected, typed, hint, conceal, gloss, showGloss, segment, target, peek, wordHint }) {
+  const tokens = tokenize(expected);
+  // 例句里的目标词加高亮底色（默写/听写时只高亮空槽，不露字母）
+  const targets = target ? targetTokens(tokens, target) : null;
+  const segments = segment ? splitSegments(tokens) : [{ from: 0, to: tokens.length }];
+  const segIndex = currentSegment(segments, tokens, typed.length);
+  const { from, to } = segments[segIndex];
+  const letters = to - from > 6 || expected.length > 40 ? 'small' : '';
+  return <>
+    {segments.length > 1 && <div className="seg" aria-label={`分段 ${segIndex + 1} / ${segments.length}`}>
+      分段练习 {segments.map((_, i) => <i key={i} className={i <= segIndex ? 'on' : ''} />)} {segIndex + 1} / {segments.length}
+    </div>}
+    <div className={`slots ${letters} ${tokens.length === 1 ? 'single' : ''}`} role="img"
+      aria-label={conceal ? `英文答案已隐藏，已输入 ${typed.length} 个字符` : `拼写进度：已输入 ${typed.length} 个字符`}>
+      {tokens.slice(from, to).map((token, offset) => {
+        const state = typed.length >= token.end ? 'done' : typed.length >= token.start ? 'now' : 'todo';
+        const chars = [...token.text];
+        let body;
+        if (peek || (wordHint && state === 'now')) {
+          // 按住 ↑：整句浅灰；整词提示：只把当前词浅灰亮出来
+          body = chars.map((letter, i) => <Letter key={i} letter={letter} index={token.start + i} typed={typed} hint={hint} faint />);
+        } else if (conceal && state === 'todo') {
+          // 默写/听写：还没开始的词一律等长空槽，不透露词长
+          body = <span className="blank" />;
+        } else if (conceal && state === 'now') {
+          // 只显示已敲的字母和当前光标，后面的字母不渲染，同样不透露词长
+          const upto = typed.length - token.start;
+          body = chars.slice(0, upto + 1).map((letter, i) => <Letter key={i} letter={letter} index={token.start + i} typed={typed} hint={hint} conceal />);
+        } else {
+          body = chars.map((letter, i) => <Letter key={i} letter={letter} index={token.start + i} typed={typed} hint={hint} ghost />);
+        }
+        const word = tokens.length > 1 ? gloss?.[from + offset] : null;
+        return <div className={`slot ${state} ${conceal ? 'eq' : ''} ${targets?.has(from + offset) ? 'target' : ''}`} key={`${from + offset}-${token.text}`}>
+          <span className="slot-en">{body}</span>
+          {showGloss && gloss && tokens.length > 1 && <span className="slot-gl">{word || '\u00a0'}</span>}
+        </div>;
+      })}
+    </div>
+  </>;
+}
+
+export function PracticeArea({ items, index, current: word, example, peek, expected, typed, hint, hintTip, dictation, listen, record, accent, showGloss, showPhonetic, segment, repeat, round, mode, combo, onSpeak, emptyText }) {
+  if (!word) return <main><div className="stage"><div className="empty">{emptyText}</div></div></main>;
+  const conceal = dictation || listen;
+  // 例句阶段：显示例句和它的中文，没有逐词中文和音标
+  const current = example ? { ...word, en: example.en, zh: example.zh, gloss: example.gloss, us: '', uk: '' } : word;
+  const sentence = example || isSentenceText(expected);
+  const tokenEnd = (() => { const at = expected.indexOf(' ', typed.length); return at < 0 ? expected.length : at; })();
+  const tokenStart = expected.lastIndexOf(' ', Math.max(0, typed.length - 1)) + 1;
+  const currentWord = expected.slice(typed.length && expected[typed.length - 1] === ' ' ? typed.length : tokenStart, tokenEnd).replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '');
+  return <main>
+    <div className="stage">
+    {combo && <div className="combo" key={combo.id}>+1 连对 {combo.count} 个 ✨</div>}
+    {listen && <div className="listen-tip">🎧 听音拼写 · 按 Tab 再听一遍</div>}
+    {showGloss && !listen && <div className={`meaning ${current.zh.length > 18 ? 'long' : ''}`}>{current.zh}</div>}
+    {example && <div className="example-tag">📝 例句 · <b>{word.en}</b>
+      {example.sense ? <> 在这里：{example.sense.pos} {example.sense.text}{!example.sense.inList && <em className="off-list" title="这个意思不在词表释义里，是真题里的另一种用法">词表外释义</em>}</> : ' 用在句子里'}
+      {example.source && <small>{example.source}</small>}</div>}
+    <SlotLine expected={expected} typed={typed} hint={hint} conceal={conceal} gloss={current.gloss} showGloss={showGloss && !listen} segment={segment} target={example ? word.en : null} peek={peek && sentence} wordHint={hintTip && sentence} />
+    {showPhonetic && !listen && (current[accent] || current.us || current.uk) && <button className="phonetic" onClick={onSpeak}>{accent === 'uk' ? '英' : '美'} /{current[accent] || current.us || current.uk}/</button>}
+    {mode === 'wrong' && <div className="review-tag">📝 正在复习错词</div>}
+    {mode === 'dictation' && <div className="review-tag">👁 正在默写本章</div>}
+    {mode === 'listen' && <div className="review-tag">🎧 正在听写本章</div>}
+    {mode === 'letters' && <div className="review-tag">🔤 正在练易错字母组合</div>}
+    {mode === 'due' && <div className="review-tag">⏰ 正在完成今日复习</div>}
+    {peek && sentence && <div className="peek-badge">👀 正在看整句 · 松开 ↑ 隐藏</div>}
+    {hintTip && expected[typed.length] && (sentence
+      ? <div className="hint-tip">💡 这个词是 <b>{currentWord}</b></div>
+      : <div className="hint-tip">💡 下一个字母是 <b>{expected[typed.length]}</b></div>)}
+    {repeat > 1 && !example && <div className="round">第 {round + 1} / {repeat} 遍</div>}
+    {record && <div className="level-tag" title={`下次复习：${record.dueDay || '--'}`}>{levelLabel(record)}</div>}
+    <div className="keys" aria-label="快捷键">
+      <span><kbd>Tab</kbd>重听</span>
+      {sentence && <span className={peek ? 'hot' : ''}><kbd>↑</kbd>按住看整句</span>}
+      <span className={hintTip ? 'hot' : ''}><kbd>Enter</kbd>{sentence ? '提示当前词' : '提示字母'}</span>
+      <span><kbd>Esc</kbd>跳过</span>
+    </div>
+    </div>
+  </main>;
+}
+
+
+// 传了 on 的是开关按钮：开 = 实心彩色底，关 = 图标变灰；普通按钮（上一个/下一个）不受影响
+const Tool = ({ icon, label, on, ...props }) => {
+  const toggle = on !== undefined;
+  return <button className={`tool ${toggle ? 'toggle' : ''} ${on ? 'on' : ''}`} aria-pressed={toggle ? Boolean(on) : undefined} onMouseDown={event => event.preventDefault()} {...props}><i>{icon}</i>{label}</button>;
+};
+
+export function PracticeToolbar({ sound, keySound, showGloss, showPhonetic, dictation, listen, onListen, store, hint, favourite, index, total, onPrevious, onSound, onAccent, onKeySound, onGloss, onPhonetic, onDictation, onRandom, onRepeat, onVolume, onSegment, onHint, onExample, onFavourite, onNext }) {
+  const [more, setMore] = useState(false);
+  const moreRef = useRef(null);
+  useEffect(() => {
+    if (!more) return undefined;
+    const close = event => { if (!moreRef.current?.contains(event.target)) setMore(false); };
+    // Esc 只关菜单：在 document 捕获阶段拦下，不让它传到练习区的「Esc 跳过」
+    const onKey = event => { if (event.key === 'Escape') { event.stopPropagation(); setMore(false); } };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', onKey, true);
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', onKey, true); };
+  }, [more]);
+  return <nav>
+    <Tool icon="‹" label="上一个" onClick={onPrevious} title="上一个" />
+    <span className="divider" />
+    <Tool icon="🔊" label="发音" on={sound} onClick={onSound} title="自动发音开关" />
+    <Tool icon="👁" label="默写" on={dictation} onClick={onDictation} title="默写模式：看中文拼英文" />
+    <Tool icon="🎧" label="听写" on={listen} onClick={onListen} title="听写模式：只听读音拼英文" />
+    <Tool icon="✂️" label="分段" on={store.segment} onClick={onSegment} title="长句（10 个词以上）分成几段来敲" />
+    <Tool icon="📝" label="例句" on={store.example} onClick={onExample} title="单词拼完后，再拼一句含这个词的例句" />
+    <Tool icon="💡" label="提示" on={hint} onClick={onHint} title={hint ? "提示已开：每个字母都会亮出来，点一下关闭" : "打开后每个字母都会亮出来；关着时按回车可临时提示一个字母"} />
+    <Tool icon={favourite ? '★' : '☆'} label="收藏" on={favourite} onClick={onFavourite} title="收藏到错题本" />
+    <div className="more-wrap" ref={moreRef}>
+      <Tool icon="⚙️" label="更多" on={more || undefined} onClick={() => setMore(value => !value)} aria-expanded={more} title="更多设置" />
+      {more && <div className="more-menu" role="menu">
+        <button className="on" onClick={onAccent}>{store.accent === 'us' ? '🇺🇸' : '🇬🇧'} 口音<b>{store.accent === 'us' ? '美音' : '英音'}</b></button>
+        <button className={keySound ? 'on' : ''} onClick={onKeySound}>⌨ 键盘音效<b>{keySound ? '开' : '关'}</b></button>
+        <button className={showGloss ? 'on' : ''} onClick={onGloss}>释 中文释义<b>{showGloss ? '显示' : '隐藏'}</b></button>
+        <button className={showPhonetic ? 'on' : ''} onClick={onPhonetic}>ə 音标<b>{showPhonetic ? '显示' : '隐藏'}</b></button>
+        <button className={store.random ? 'on' : ''} onClick={onRandom}>🔀 乱序<b>{store.random ? '开' : '关'}</b></button>
+        <label className="volume">🔊 发音音量
+          <input type="range" min="0" max="100" step="5" value={store.volume ?? 80} aria-label="发音音量" onChange={event => onVolume(Number(event.target.value))} />
+          <b>{store.volume ?? 80}%</b>
+        </label>
+        <div className="repeat">🔁 每个词拼
+          {[1, 3, 5].map(value => <button key={value} className={store.repeat === value ? 'on' : ''} onClick={() => onRepeat(value)}>{value} 遍</button>)}
+        </div>
+        <p>直接敲英文 · 空格和标点自动跳过<br />Tab 重听 · 回车提示字母 · Esc 跳过</p>
+      </div>}
+    </div>
+    <Tool icon="›" label="下一个" onClick={onNext} title="跳过，下一个" />
+    <span className="divider" />
+    <div className="progress"><i style={{ width: `${total ? (index + 1) / total * 100 : 0}%` }} /></div>
+    <span className="count">{total ? `${index + 1} / ${total}` : '0 / 0'}</span>
+  </nav>;
+}
+
+export function CompletionDialog({ mode, wpm, accuracy, wrongCount, wrongWords, canNext, onReviewWrong, onDictation, onListen, onReturn, onRestart, onNext, onClose }) {
+  useEffect(() => {
+    const onKey = event => { if (event.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  const titles = { normal: '🎉 本章完成', wrong: '📝 复习完成', dictation: '👁 默写完成', listen: '🎧 听写完成', letters: '🔤 易错组合练习完成', due: '⏰ 今日复习完成' };
+  return <div className="backdrop" onClick={event => event.target === event.currentTarget && onClose()}><section className="dialog" role="dialog" aria-modal="true">
+    <div className="stats-head"><h2>{titles[mode] || titles.normal}</h2><button className="close" onClick={onClose} aria-label="关闭" title="关闭（Esc）">✕</button></div>
+    <div className="results"><b>{wpm}<small>WPM</small></b><b>{accuracy ?? '--'}{accuracy !== null && '%'}<small>正确率</small></b><b>{wrongCount}<small>错误</small></b></div>
+    <p>{wrongWords.length ? `错词：${wrongWords.join('、')}` : '全部一次敲对，太棒了！'}</p>
+    <div className="actions">
+      {wrongWords.length > 0 && <button className="primary" onClick={onReviewWrong}>{mode === 'wrong' ? '再复习一遍错词' : '复习错词'}（{wrongWords.length}）</button>}
+      {mode === 'normal' && <button className="dictation-action" onClick={onDictation}>👁 默写本章</button>}
+      {mode === 'normal' && <button className="dictation-action" onClick={onListen}>🎧 听写本章</button>}
+      {mode === 'normal' ? <button onClick={onRestart}>重练本章</button> : <button onClick={onReturn}>返回本章</button>}
+      {mode === 'normal' && canNext && <button onClick={onNext}>下一单元</button>}
+    </div>
+  </section></div>;
+}
+
+
+export function levelLabel(record) {
+  if (record.mastered) return '✅ 已掌握';
+  const level = record.level || 0;
+  return level ? `掌握度 ${level}/${REVIEW_INTERVALS.length} · ${REVIEW_INTERVALS[level - 1]} 天后复习` : '🔁 需要重练';
+}
+
+const LEVEL_NAMES = ['需重练', ...REVIEW_INTERVALS.map(days => `${days} 天`), '已掌握'];
+const minutes = ms => Math.round((ms || 0) / 60000);
+
+export function StatsDialog({ view, today, goal, streak, notice, onGoal, onUnmaster, onLetterPractice, onExport, onImport, onClose }) {
+  const [query, setQuery] = useState('');
+  const fileInput = useRef(null);
+  useEffect(() => {
+    const onKey = event => { if (event.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  const keys = (today.correct || 0) + (today.wrong || 0);
+  const peak = Math.max(goal, ...view.days.map(day => day.words), 1);
+  const needle = query.trim().toLowerCase();
+  const masteredShown = view.masteredList.filter(item => !needle || item.en.toLowerCase().includes(needle) || item.zh.includes(query.trim()));
+
+  return <div className="backdrop" onClick={event => event.target === event.currentTarget && onClose()}>
+    <section className="dialog stats-dialog" role="dialog" aria-modal="true" aria-label="学习统计">
+      <div className="stats-head"><h2>📊 学习统计</h2><button className="close" onClick={onClose} aria-label="关闭">✕</button></div>
+
+      <div className="results">
+        <b>{today.words || 0}<small>今日完成 / 目标 {goal}</small></b>
+        <b>{minutes(today.ms)}<small>今日练习（分钟）</small></b>
+        <b>{keys ? Math.round(today.correct / keys * 100) : '--'}{keys ? '%' : ''}<small>今日正确率</small></b>
+        <b>{streak}<small>连续达标（天）</small></b>
+      </div>
+      <div className="goal-row">每日目标：{GOALS.map(value => <button key={value} className={value === goal ? 'on' : ''} onClick={() => onGoal(value)}>{value} 个</button>)}</div>
+
+      <h3>最近 14 天</h3>
+      <div className="chart" role="img" aria-label="最近 14 天每日完成词数和正确率">
+        <span className="goal-line" style={{ bottom: `${goal / peak * 100}%` }} title={`目标 ${goal}`} />
+        {view.days.map(day => <div className="bar" key={day.day} title={`${day.day}：${day.words} 个，${minutes(day.ms)} 分钟，正确率 ${day.accuracy ?? '--'}%`}>
+          <em>{day.accuracy ?? ''}{day.accuracy !== null && '%'}</em>
+          <i className={day.words >= goal ? 'met' : ''} style={{ height: `${day.words / peak * 100}%` }} />
+          <small>{day.day.slice(5)}</small>
+        </div>)}
+      </div>
+      <p className="muted">柱高 = 完成词数，虚线 = 每日目标，柱顶数字 = 当天正确率。</p>
+
+      <h3>易错字母</h3>
+      {view.pairTop.length || view.letterTop.length ? <>
+        <div className="chips">{view.pairTop.map(([key, count]) => <span key={key}><b>{key}</b> ×{count}</span>)}</div>
+        <div className="chips">{view.letterTop.map(([key, count]) => <span key={key}>{key} ×{count}</span>)}</div>
+        <button className="action" disabled={!view.letterPool.length} onClick={onLetterPractice}>
+          🔤 练含 {view.targets.join(' / ')} 的词（{Math.min(view.letterPool.length, 20)}）</button>
+        {!view.letterPool.length && <p className="muted">当前词库里没有含这些组合的未掌握词，换个词库再试。</p>}
+      </> : <p className="muted">还没有拼错记录。</p>}
+
+      {view.missTop.length > 0 && <><h3>最常拼错的词</h3>
+        <div className="chips">{view.missTop.map(([word, count]) => <span key={word}>{word} ×{count}</span>)}</div></>}
+
+      <h3>掌握情况</h3>
+      <div className="chips levels">{LEVEL_NAMES.map((name, index) => <span key={name}>{name} <b>{view.levels[index]}</b></span>)}</div>
+      {view.masteredList.length > 0 && <>
+        <input className="search" placeholder="搜索已掌握的词，可取消掌握" value={query} onChange={event => setQuery(event.target.value)} />
+        <ul className="mastered">{masteredShown.slice(0, 50).map(item => <li key={item.key}>
+          <b>{item.en}</b><span>{item.zh}</span><small>{item.book}</small>
+          <button onClick={() => onUnmaster(item.key)} title="取消掌握后今天重新复习">取消掌握</button>
+        </li>)}</ul>
+        {masteredShown.length > 50 && <p className="muted">还有 {masteredShown.length - 50} 个，请用搜索缩小范围。</p>}
+      </>}
+
+      <h3>数据备份</h3>
+      <p className="muted">学习记录只保存在这个浏览器里，清缓存或换电脑会丢失，建议每周导出一次。</p>
+      <div className="actions left">
+        <button onClick={onExport}>⬇️ 导出学习记录</button>
+        <button onClick={() => fileInput.current?.click()}>⬆️ 导入备份</button>
+        <input ref={fileInput} type="file" accept="application/json,.json" hidden
+          onChange={event => { onImport(event.target.files?.[0]); event.target.value = ''; }} />
+      </div>
+      {notice && <p className="notice">{notice}</p>}
+    </section>
+  </div>;
+}
