@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BOOKS, CHAPTER_SIZE, EXAMPLES_URL, STORE_KEY, addCounts, backupDue, clampVolume, KEYS_VERSION, dueCount, dueItems, exampleFor, exportPayload, isItemKey, isSentenceText, isSkip, localDay, migrateLegacyKeys, parseBackup, parseBook, readStore, recentDays, recordDaily, stableShuffle, streakDays, topEntries, unmaster, updateLearning, wrongItem, wrongKeyFor, wrongRecord } from './learning.js';
 import { useSpeech } from './useSpeech.js';
+import { backupSupported, folderPermission, forgetFolder, loadFolder, pickFolder, readLatest, writeBackup } from './backup.js';
 import { CompletionDialog, PracticeArea, PracticeHeader, PracticeToolbar, StatsDialog } from './components.jsx';
 
 const HINT_AFTER = 3;
@@ -46,6 +47,9 @@ export default function App() {
   // 写 localStorage 失败（空间满、隐私模式）时提示导出备份，否则学习记录会悄悄丢失
   const [storageFailed, setStorageFailed] = useState(false);
   const [speechFailed, setSpeechFailed] = useState(false);
+  // 自动备份到本地文件夹：off 未设置 / ok 正常 / permission 需要重新授权 / shrunk 记录变少已暂停 / error 写入失败
+  const [backup, setBackup] = useState({ state: backupSupported() ? 'loading' : 'unsupported', folder: null, at: 0, detail: '' });
+  const backupAllowShrink = useRef(false);
   // 连续一遍拼对的词数；≥3 时拼完弹出「连对 N 个」小鼓励
   const [combo, setCombo] = useState(null);
   // 正在打字时淡化顶栏；停下 1.5 秒或移动鼠标后恢复
@@ -153,6 +157,70 @@ export default function App() {
     navigator.serviceWorker.addEventListener('controllerchange', onChange);
     return () => navigator.serviceWorker.removeEventListener('controllerchange', onChange);
   }, []);
+
+  // 启动时取回上次授权的文件夹；Chrome 重启后权限可能变回「需要询问」，要用户点一下恢复
+  useEffect(() => {
+    if (!backupSupported()) return;
+    loadFolder().then(async folder => {
+      if (!folder) { setBackup(value => ({ ...value, state: 'off' })); return; }
+      const permission = await folderPermission(folder);
+      setBackup(value => ({ ...value, folder, state: permission === 'granted' ? 'ok' : 'permission' }));
+    });
+  }, []);
+
+  // 学习记录变化后 3 秒写一次备份（连续打字只写最后一次）
+  useEffect(() => {
+    if (backup.state !== 'ok' || !backup.folder) return undefined;
+    const timer = setTimeout(async () => {
+      try {
+        const result = await writeBackup(backup.folder, exportPayload(store), { allowShrink: backupAllowShrink.current });
+        backupAllowShrink.current = false;
+        if (result.ok) setBackup(value => ({ ...value, at: Date.now(), detail: '' }));
+        else setBackup(value => ({ ...value, state: 'shrunk', detail: `备份里有 ${result.had} 个词，现在只有 ${result.now} 个` }));
+      } catch (error) {
+        const permission = await folderPermission(backup.folder);
+        setBackup(value => ({ ...value, state: permission === 'granted' ? 'error' : 'permission', detail: error?.message || '' }));
+      }
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [store, backup.state, backup.folder]);
+
+  const setupBackup = async () => {
+    try {
+      const folder = await pickFolder();
+      if (!folder) return;
+      backupAllowShrink.current = false;
+      setBackup({ state: 'ok', folder, at: 0, detail: '' });
+      setNotice(`已开启自动备份到「${folder.name}」文件夹`);
+    } catch (error) { setNotice(`设置自动备份失败：${error.message}`); }
+  };
+  const resumeBackup = async () => {
+    if (!backup.folder) return setupBackup();
+    const permission = await folderPermission(backup.folder, true);
+    if (permission === 'granted') setBackup(value => ({ ...value, state: 'ok', detail: '' }));
+  };
+  const stopBackup = async () => {
+    await forgetFolder();
+    setBackup({ state: 'off', folder: null, at: 0, detail: '' });
+    setNotice('已停止自动备份（文件夹里的备份文件不会删除）');
+  };
+  // 记录变少时：以备份为准恢复，或以当前为准继续备份
+  const restoreFromBackup = async () => {
+    try {
+      if (await folderPermission(backup.folder, true) !== 'granted') return;
+      const restored = parseBackup(await readLatest(backup.folder));
+      const words = Object.keys(restored.learning).length;
+      if (!window.confirm(`用备份恢复 ${words} 个词的学习记录？当前浏览器里的进度会被替换。`)) return;
+      resetSession(); updateStore(() => restored); setReloadKey(value => value + 1);
+      setBackup(value => ({ ...value, state: 'ok', detail: '' }));
+      setNotice(`已从备份恢复：${words} 个词的学习记录`);
+    } catch (error) { setNotice(`恢复失败：${error.message}`); setShowStats(true); }
+  };
+  const keepCurrent = () => {
+    if (!window.confirm('确定以现在的记录为准？备份文件会被现在较少的记录覆盖（今天之前的每日备份仍保留）。')) return;
+    backupAllowShrink.current = true;
+    setBackup(value => ({ ...value, state: 'ok', detail: '' }));
+  };
 
   const rawChapterItems = useMemo(() => {
     const offset = data.chapters.slice(0, chapter).reduce((sum, item) => sum + item.count, 0);
@@ -535,6 +603,7 @@ export default function App() {
       const words = Object.keys(restored.learning).length;
       if (!window.confirm(`备份里有 ${words} 个词的学习记录。导入会覆盖当前浏览器里的全部进度，确定吗？`)) return;
       resetSession();
+      backupAllowShrink.current = true;   // 主动导入，允许备份随之变少
       updateStore(() => restored);
       setReloadKey(value => value + 1);
       setShowStats(false);
@@ -576,8 +645,15 @@ export default function App() {
     <div className="alerts" role="status">
       {updateReady && <button className="alert-pill" onClick={() => window.location.reload()}>发现新版本，点击刷新</button>}
       {storageFailed && <div className="alert-pill warn">⚠️ 学习记录没能保存到浏览器（存储空间满或隐私模式），请到「统计」里导出备份</div>}
-      {!storageFailed && backupDue(store, now) && <div className="alert-pill info">
+      {backup.state === 'permission' && <div className="alert-pill info">💾 自动备份已暂停，需要重新允许访问备份文件夹
+        <button onClick={resumeBackup}>恢复自动备份</button></div>}
+      {backup.state === 'shrunk' && <div className="alert-pill warn">⚠️ 学习记录比备份少（{backup.detail}），已暂停自动备份
+        <button onClick={restoreFromBackup}>从备份恢复</button><button onClick={keepCurrent}>以现在为准</button></div>}
+      {backup.state === 'error' && <div className="alert-pill warn">⚠️ 自动备份写入失败：{backup.detail}
+        <button onClick={resumeBackup}>重试</button></div>}
+      {!storageFailed && !['ok', 'permission', 'shrunk', 'error', 'loading'].includes(backup.state) && backupDue(store, now) && <div className="alert-pill info">
         💾 {store.lastExport ? `已经 ${Math.floor((now - store.lastExport) / 86400000)} 天没备份了` : '还没备份过学习记录'}
+        {backup.state === 'off' && <button onClick={setupBackup}>设置自动备份</button>}
         <button onClick={exportData}>立即导出</button>
         <button onClick={() => updateStore(value => ({ ...value, backupSnoozeDay: localDay() }))}>今天不再提醒</button>
       </div>}
@@ -590,6 +666,7 @@ export default function App() {
     {showStats && statsView && <StatsDialog view={statsView} today={today} goal={store.goal} streak={streak} notice={notice}
       onGoal={goal => updateStore(value => ({ ...value, goal }))}
       onUnmaster={key => updateStore(value => ({ ...value, learning: unmaster(value.learning, key) }))}
+      backup={backup} onSetupBackup={setupBackup} onResumeBackup={resumeBackup} onStopBackup={stopBackup}
       onLetterPractice={startLetterPractice} onExport={exportData} onImport={importData} onClose={() => setShowStats(false)} />}
   </div>;
 }

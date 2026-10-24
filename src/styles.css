@@ -180,6 +180,7 @@ nav{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);display:flex;
 .mastered small{color:var(--faint)}
 .actions.left{justify-content:flex-start}
 .notice{color:var(--done);font-size:13px}
+.backup-status{font-size:13px;margin:6px 0}
 
 @media(max-width:800px){header{flex-wrap:wrap}.spacer{display:none}.chip.plain{display:none}.tool{padding:6px 7px;font-size:0;gap:0}.tool i{font-size:17px}.progress{display:none}.stage{padding:24px 16px}main{padding-bottom:90px}.stats-dialog .results{grid-template-columns:repeat(2,1fr)}}
 @media(prefers-reduced-motion:reduce){.word span.current.reveal,.slot-en span.current.reveal,.combo{animation:none}.app,header{transition:none}}

@@ -199,7 +199,7 @@ export function levelLabel(record) {
 const LEVEL_NAMES = ['需重练', ...REVIEW_INTERVALS.map(days => `${days} 天`), '已掌握'];
 const minutes = ms => Math.round((ms || 0) / 60000);
 
-export function StatsDialog({ view, today, goal, streak, notice, onGoal, onUnmaster, onLetterPractice, onExport, onImport, onClose }) {
+export function StatsDialog({ view, today, goal, streak, notice, backup, onSetupBackup, onResumeBackup, onStopBackup, onGoal, onUnmaster, onLetterPractice, onExport, onImport, onClose }) {
   const [query, setQuery] = useState('');
   const fileInput = useRef(null);
   useEffect(() => {
@@ -259,7 +259,21 @@ export function StatsDialog({ view, today, goal, streak, notice, onGoal, onUnmas
       </>}
 
       <h3>数据备份</h3>
-      <p className="muted">学习记录只保存在这个浏览器里，清缓存或换电脑会丢失，建议每周导出一次。</p>
+      <p className="muted">学习记录保存在这个浏览器里，清缓存或换电脑会丢失。开启自动备份后，每次练习都会存一份到你选的文件夹（建议选 iCloud 云盘里的文件夹）。</p>
+      <p className="backup-status">{{
+        unsupported: '这个浏览器不支持自动备份，请定期手动导出。',
+        loading: '自动备份：检查中…',
+        off: '自动备份：未开启',
+        ok: `自动备份：已开启 · 「${backup.folder?.name}」${backup.at ? ` · 最近 ${new Date(backup.at).toLocaleTimeString()}` : ''}`,
+        permission: `自动备份：已暂停，需要重新允许访问「${backup.folder?.name}」`,
+        shrunk: `自动备份：已暂停（${backup.detail}）`,
+        error: `自动备份：写入失败 ${backup.detail}`,
+      }[backup.state]}</p>
+      <div className="actions left">
+        {backup.state === 'off' && <button onClick={onSetupBackup}>📁 开启自动备份</button>}
+        {['permission', 'error'].includes(backup.state) && <button onClick={onResumeBackup}>🔓 恢复自动备份</button>}
+        {!['off', 'unsupported', 'loading'].includes(backup.state) && <><button onClick={onSetupBackup}>更换文件夹</button><button onClick={onStopBackup}>停止自动备份</button></>}
+      </div>
       <div className="actions left">
         <button onClick={onExport}>⬇️ 导出学习记录</button>
         <button onClick={() => fileInput.current?.click()}>⬆️ 导入备份</button>
