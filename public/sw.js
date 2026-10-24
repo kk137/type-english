@@ -1,4 +1,4 @@
-const CACHE_NAME = 'type-english-v7';
+const CACHE_NAME = 'type-english-v8';
 const AUDIO_CACHE = 'type-english-audio-v1';
 const AUDIO_HOSTS = ['dict.youdao.com', 'fanyi.baidu.com'];
 const AUDIO_LIMIT = 1500;
@@ -15,14 +15,17 @@ const APP_SHELL = [
 
 async function cacheAppShell() {
   const cache = await caches.open(CACHE_NAME);
-  await cache.addAll(APP_SHELL);
+  // 逐个缓存：某个文件失败只记日志，不让整次安装失败（否则旧版本会一直留着）
+  const add = url => cache.add(url).catch(error => console.warn('[sw] 缓存失败', url, error));
+  await Promise.all(APP_SHELL.map(add));
   // 首次安装时页面通常尚未受 SW 控制；主动解析首页并缓存 Vite 哈希资源，确保下一次可离线打开。
-  const response = await fetch('/');
+  const response = await fetch('/').catch(() => null);
+  if (!response?.ok) return;
   const html = await response.clone().text();
   const assets = [...html.matchAll(/(?:src|href)=["']([^"']+)["']/g)]
     .map(([, url]) => url)
     .filter(url => url.startsWith('/assets/'));
-  await Promise.all([...new Set(assets)].map(url => cache.add(url)));
+  await Promise.all([...new Set(assets)].map(add));
 }
 
 self.addEventListener('install', event => {
