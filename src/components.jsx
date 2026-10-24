@@ -87,8 +87,9 @@ export function PracticeArea({ items, index, current: word, example, peek, expec
     {combo && <div className="combo" key={combo.id}>+1 连对 {combo.count} 个 ✨</div>}
     {listen && <div className="listen-tip">🎧 听音拼写 · 按 Tab 再听一遍</div>}
     {showGloss && !listen && <div className={`meaning ${current.zh.length > 18 ? 'long' : ''}`}>{current.zh}</div>}
-    {example && <div className="example-tag">📝 例句 · <b>{word.en}</b>
-      {example.sense ? <> 在这里：{example.sense.pos} {example.sense.text}{!example.sense.inList && <em className="off-list" title="这个意思不在词表释义里，是真题里的另一种用法">词表外释义</em>}</> : ' 用在句子里'}
+    {/* 不显示目标词的英文：它就在要敲的句子里，显示出来等于提前给答案 */}
+    {example && <div className="example-tag">📝 例句 ·
+      {example.sense ? <> 刚学的词在这里：{example.sense.pos} {example.sense.text}{!example.sense.inList && <em className="off-list" title="这个意思不在词表释义里，是真题里的另一种用法">词表外释义</em>}</> : ' 用上刚学的词'}
       {example.source && <small>{example.source}</small>}</div>}
     <SlotLine expected={expected} typed={typed} hint={hint} conceal={conceal} gloss={current.gloss} showGloss={showGloss && !listen} segment={segment} target={example ? word.en : null} peek={peek && sentence} wordHint={hintTip && sentence} />
     {showPhonetic && !listen && (current[accent] || current.us || current.uk) && <button className="phonetic" onClick={onSpeak}>{accent === 'uk' ? '英' : '美'} /{current[accent] || current.us || current.uk}/</button>}
