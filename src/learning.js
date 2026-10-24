@@ -60,7 +60,16 @@ export function normalizeStore(saved) {
     missCount: countMap(value.missCount),
     goal: GOALS.includes(value.goal) ? value.goal : initialStore.goal,
     keysVersion: value.keysVersion === KEYS_VERSION ? KEYS_VERSION : 1,
+    lastExport: Number.isFinite(value.lastExport) && value.lastExport > 0 ? value.lastExport : 0,
+    backupSnoozeDay: typeof value.backupSnoozeDay === 'string' ? value.backupSnoozeDay : '',
   };
+}
+
+export const BACKUP_REMIND_DAYS = 7;
+/** 有学习记录且超过 7 天没导出（或从没导出过）时提醒备份；当天点过「稍后」就不再提醒。 */
+export function backupDue(store, now = Date.now()) {
+  if (!Object.keys(store.learning || {}).length || store.backupSnoozeDay === localDay(now)) return false;
+  return !store.lastExport || now - store.lastExport > BACKUP_REMIND_DAYS * 86400000;
 }
 
 export function readStore() {

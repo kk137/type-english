@@ -126,7 +126,12 @@ nav{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);display:flex;
 .load-error{text-align:center;color:var(--muted)}
 .load-error p{margin:0 0 14px}
 .load-error button{padding:9px 15px;border:0;border-radius:8px;background:var(--cur);color:var(--cur-fg);cursor:pointer}
-.update-pill{position:fixed;top:76px;left:50%;transform:translateX(-50%);padding:8px 16px;border:0;border-radius:999px;background:var(--cur);color:var(--cur-fg);font-weight:700;cursor:pointer;box-shadow:var(--shadow);z-index:5}
+.alerts{position:fixed;top:76px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;z-index:5;pointer-events:none}
+.alert-pill{pointer-events:auto;display:flex;align-items:center;gap:8px;padding:8px 16px;border:0;border-radius:999px;background:var(--cur);color:var(--cur-fg);font-weight:700;font-size:14px;cursor:pointer;box-shadow:var(--shadow);white-space:nowrap}
+.alert-pill.info,.alert-pill.warn{cursor:default;font-weight:600}
+.alert-pill.info{background:var(--panel);color:var(--text);border:1px solid var(--border)}
+.alert-pill.warn{background:#fef3c7;color:#92400e}
+.alert-pill button{padding:3px 10px;border:1px solid var(--border);border-radius:999px;background:var(--panel);color:var(--text);cursor:pointer;font-size:12px}
 .done-pill{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);padding:8px 16px;border:0;border-radius:999px;background:var(--cur);color:var(--cur-fg);font-weight:700;cursor:pointer;box-shadow:var(--shadow);z-index:3}
 .results{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;text-align:center}
 .results b{font-size:28px;color:var(--done)}

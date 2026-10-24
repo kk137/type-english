@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BOOKS, CHAPTER_SIZE, EXAMPLES_URL, STORE_KEY, addCounts, clampVolume, KEYS_VERSION, dueCount, dueItems, exampleFor, exportPayload, isItemKey, isSentenceText, isSkip, localDay, migrateLegacyKeys, parseBackup, parseBook, readStore, recentDays, recordDaily, stableShuffle, streakDays, topEntries, unmaster, updateLearning, wrongItem, wrongKeyFor, wrongRecord } from './learning.js';
+import { BOOKS, CHAPTER_SIZE, EXAMPLES_URL, STORE_KEY, addCounts, backupDue, clampVolume, KEYS_VERSION, dueCount, dueItems, exampleFor, exportPayload, isItemKey, isSentenceText, isSkip, localDay, migrateLegacyKeys, parseBackup, parseBook, readStore, recentDays, recordDaily, stableShuffle, streakDays, topEntries, unmaster, updateLearning, wrongItem, wrongKeyFor, wrongRecord } from './learning.js';
 import { useSpeech } from './useSpeech.js';
 import { CompletionDialog, PracticeArea, PracticeHeader, PracticeToolbar, StatsDialog } from './components.jsx';
 
@@ -43,6 +43,9 @@ export default function App() {
   const [loadError, setLoadError] = useState('');
   // Service Worker 换成新版本后提示手动刷新（孩子可能正练到一半，不自动刷新）
   const [updateReady, setUpdateReady] = useState(false);
+  // 写 localStorage 失败（空间满、隐私模式）时提示导出备份，否则学习记录会悄悄丢失
+  const [storageFailed, setStorageFailed] = useState(false);
+  const [speechFailed, setSpeechFailed] = useState(false);
   // 连续一遍拼对的词数；≥3 时拼完弹出「连对 N 个」小鼓励
   const [combo, setCombo] = useState(null);
   // 正在打字时淡化顶栏；停下 1.5 秒或移动鼠标后恢复
@@ -63,11 +66,11 @@ export default function App() {
   // 让切词、切章节或导入数据后，旧的异步完成流程立即失效，避免重复结算。
   const transitionId = useRef(0);
   const finishing = useRef(false);
-  const speak = useSpeech(store.accent, sound, store.volume);
+  const speak = useSpeech(store.accent, sound, store.volume, ok => setSpeechFailed(!ok));
 
   const updateStore = useCallback(change => setStore(current => {
     const next = typeof change === 'function' ? change(current) : { ...current, ...change };
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(next)); } catch { /* Keep the in-memory session usable. */ }
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(next)); setStorageFailed(false); } catch { setStorageFailed(true); /* 内存里继续可用 */ }
     return next;
   }), []);
 
@@ -522,6 +525,7 @@ export default function App() {
     link.download = `敲英语-学习记录-${localDay()}.json`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    updateStore(value => ({ ...value, lastExport: Date.now() }));
     setNotice('已导出学习记录，请把文件保存好');
   };
   const importData = async file => {
@@ -569,7 +573,16 @@ export default function App() {
       onSegment={() => updateStore(value => ({ ...value, segment: !value.segment }))} onHint={toggleHintMode}
       onExample={() => updateStore(value => ({ ...value, example: !value.example }))}
       onFavourite={toggleFavourite} onNext={skipCurrent} />
-    {updateReady && <button className="update-pill" onClick={() => window.location.reload()}>发现新版本，点击刷新</button>}
+    <div className="alerts" role="status">
+      {updateReady && <button className="alert-pill" onClick={() => window.location.reload()}>发现新版本，点击刷新</button>}
+      {storageFailed && <div className="alert-pill warn">⚠️ 学习记录没能保存到浏览器（存储空间满或隐私模式），请到「统计」里导出备份</div>}
+      {!storageFailed && backupDue(store, now) && <div className="alert-pill info">
+        💾 {store.lastExport ? `已经 ${Math.floor((now - store.lastExport) / 86400000)} 天没备份了` : '还没备份过学习记录'}
+        <button onClick={exportData}>立即导出</button>
+        <button onClick={() => updateStore(value => ({ ...value, backupSnoozeDay: localDay() }))}>今天不再提醒</button>
+      </div>}
+      {speechFailed && sound && <div className="alert-pill warn">🔇 在线发音加载失败，请检查网络（已改用系统朗读）</div>}
+    </div>
     {done && doneHidden && <button className="done-pill" onClick={() => setDoneHidden(false)}>🎉 本章已完成 · 查看成绩</button>}
     {done && !doneHidden && <CompletionDialog onClose={() => setDoneHidden(true)} mode={mode} wpm={wpm} accuracy={accuracy} wrongCount={stats.wrong} wrongWords={wrongThisChapter.map(item => item.en)}
       canNext={chapter + 1 < data.chapters.length} onReviewWrong={startWrongReview} onDictation={startDictation} onListen={startListen}

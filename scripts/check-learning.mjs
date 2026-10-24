@@ -194,4 +194,17 @@ assert.deepEqual([...targetTokens(tokenize('I did my duties without complaining.
   assert.throws(() => parseBook({ foo: 1 }, 'x'), /格式不对/);
 }
 
-console.log('learning checks passed (19 scenarios)');
+// 备份提醒：有记录、超过 7 天或从没导出；当天点「今天不再提醒」后不提醒
+{
+  const { backupDue } = await import('../src/learning.js');
+  const day = atNoon('2026-10-20');
+  const rec = { 'sh2024:0': { item: ['life', '生活'] } };
+  assert.equal(backupDue(normalizeStore({}), day), false);
+  assert.equal(backupDue(normalizeStore({ learning: rec }), day), true);
+  assert.equal(backupDue(normalizeStore({ learning: rec, lastExport: day - 6 * 86400000 }), day), false);
+  assert.equal(backupDue(normalizeStore({ learning: rec, lastExport: day - 8 * 86400000 }), day), true);
+  assert.equal(backupDue(normalizeStore({ learning: rec, backupSnoozeDay: '2026-10-20' }), day), false);
+  assert.equal(normalizeStore({ lastExport: 'x' }).lastExport, 0);
+}
+
+console.log('learning checks passed (20 scenarios)');

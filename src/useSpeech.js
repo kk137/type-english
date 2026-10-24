@@ -18,11 +18,14 @@ function pickVoice(accent) {
 
 if ('speechSynthesis' in window) speechSynthesis.getVoices();
 
-export function useSpeech(accent, enabled, volume = 80) {
+/** onStatus(ok)：在线发音全部失败时传 false，有一条在线发音播完时传 true。 */
+export function useSpeech(accent, enabled, volume = 80, onStatus = null) {
   const audio = useRef(null);
   const request = useRef(0);
   const finishActive = useRef(null);
   const level = Math.min(1, Math.max(0, Number(volume) / 100 || 0));
+  const status = useRef(onStatus);
+  status.current = onStatus;
 
   useEffect(() => {
     if (audio.current) audio.current.volume = level;
@@ -71,14 +74,19 @@ export function useSpeech(accent, enabled, volume = 80) {
       };
       const playFrom = index => {
         if (id !== request.current) return done();
-        if (index >= sources.length) return speakLocally();
+        if (index >= sources.length) { status.current?.(false); return speakLocally(); }
         audio.current ||= new Audio();
         const element = audio.current;
         element.volume = level;
-        element.onended = done;
+        element.onended = () => { status.current?.(true); done(); };
         element.onerror = () => playFrom(index + 1);
         element.src = sources[index];
-        element.play().catch(error => { if (error.name !== 'AbortError') playFrom(index + 1); });
+        element.play().catch(error => {
+          if (error.name === 'AbortError') return;
+          // 页面还没被点击/按键时浏览器禁止自动播放，不算网络故障，也不换下一个源
+          if (error.name === 'NotAllowedError') return done();
+          playFrom(index + 1);
+        });
       };
       timeout = setTimeout(done, 5000 + text.length * 120);
       audio.current?.pause();
