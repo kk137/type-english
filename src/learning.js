@@ -217,16 +217,19 @@ export function dueCount(learning, now = Date.now(), book = '') {
   return Object.values(learning || {}).reduce((count, record) => count + (validRow(record?.item) && inBook(record, book) && recordDueDay(record) <= today ? 1 : 0), 0);
 }
 
-export function updateLearning(learning, item, success, now = Date.now()) {
+// result：true = 无错完成；'mistake' = 键盘手误，降一级；false = 提示或跳过，清零。
+export function updateLearning(learning, item, result, now = Date.now()) {
   // 错题本里的新格式条目带原始 learningKey，照常计入；只有旧格式（没有来源词库）的不计
   if (!item?.learningKey || !item.sourceBook || item.sourceBook === 'wrong') return learning;
   const previous = learning[item.learningKey] || {};
   const today = localDay(now);
+  const success = result === true;
+  const mistake = result === 'mistake';
   const alreadySucceededToday = previous.lastSuccessDay === today;
-  const streak = success && !alreadySucceededToday ? (previous.streak || 0) + 1 : success ? (previous.streak || 0) : 0;
+  const streak = success && !alreadySucceededToday ? (previous.streak || 0) + 1 : success ? (previous.streak || 0) : mistake ? Math.max(0, (previous.streak || 0) - 1) : 0;
   const level = success && !alreadySucceededToday
     ? Math.min((previous.level || 0) + 1, REVIEW_INTERVALS.length)
-    : success ? (previous.level || 0) : 0;
+    : success ? (previous.level || 0) : mistake ? Math.max(0, (previous.level || 0) - 1) : 0;
   const interval = REVIEW_INTERVALS[Math.max(0, level - 1)] || REVIEW_INTERVALS[0];
   return {
     ...learning,

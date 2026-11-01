@@ -49,10 +49,16 @@ assert.deepEqual(
   { streak: 3, level: 3, mastered: true, dueDay: '2026-10-08' },
 );
 
-learning = learn(learning, life, false, '2026-10-05');
+// 键盘手误只降一级，提示或跳过（false）才清零；两者都在次日复习。
+learning = learn(learning, life, 'mistake', '2026-10-05');
 assert.deepEqual(
   { streak: learning[life.learningKey].streak, level: learning[life.learningKey].level, mastered: learning[life.learningKey].mastered, dueDay: learning[life.learningKey].dueDay },
-  { streak: 0, level: 0, mastered: false, dueDay: '2026-10-06' },
+  { streak: 2, level: 2, mastered: false, dueDay: '2026-10-06' },
+);
+learning = learn(learning, life, false, '2026-10-06');
+assert.deepEqual(
+  { streak: learning[life.learningKey].streak, level: learning[life.learningKey].level, mastered: learning[life.learningKey].mastered, dueDay: learning[life.learningKey].dueDay },
+  { streak: 0, level: 0, mastered: false, dueDay: '2026-10-07' },
 );
 
 learning = learn(learning, duplicate, true, '2026-10-05');
@@ -60,7 +66,8 @@ assert.equal(Object.keys(learning).length, 2);
 assert.equal(learning[duplicate.learningKey].item[1], '生命');
 
 assert.equal(dueCount(learning, atNoon('2026-10-05')), 0);
-assert.deepEqual(dueItems(learning, atNoon('2026-10-06')).map(item => item.learningKey).sort(), ['sh2024:0', 'sh2024:40']);
+assert.deepEqual(dueItems(learning, atNoon('2026-10-06')).map(item => item.learningKey).sort(), ['sh2024:40']);
+assert.deepEqual(dueItems(learning, atNoon('2026-10-07')).map(item => item.learningKey).sort(), ['sh2024:0', 'sh2024:40']);
 
 const legacy = {
   old: { book: 'sh2024', sourceIndex: 8, item: ['old', '旧', '', ''], due: atNoon('2026-10-06') },

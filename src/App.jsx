@@ -360,7 +360,8 @@ export default function App() {
     finishing.current = true;
     const id = ++transitionId.current;
     const completedItem = current;
-    const successfulVisit = !visitHadIssue.current;
+    const visitResult = visitHadIssue.current === false ? true : visitHadIssue.current === 'mistake' ? 'mistake' : false;
+    const successfulVisit = visitResult === true;
     lastKeyAt.current = 0;
     setLocked(true);
     await Promise.all([speak(expected), new Promise(resolve => setTimeout(resolve, 400))]);
@@ -383,7 +384,7 @@ export default function App() {
     if (moreRounds) {
       resetRound(index, round + 1, false);
     } else {
-      recordResult(completedItem, successfulVisit);
+      recordResult(completedItem, visitResult);
       flushVisit(completedItem, 1);
       streakRef.current = successfulVisit ? streakRef.current + 1 : 0;
       setCombo(streakRef.current >= 3 ? { count: streakRef.current, id: Date.now() } : null);
@@ -453,7 +454,7 @@ export default function App() {
         setNow(Date.now());
         if (next.length === expected.length) finishWord();
       } else if (!isSkip(event.key)) {
-        beep(false); visitHadIssue.current = true;
+        beep(false); if (!visitHadIssue.current) visitHadIssue.current = 'mistake';
         if (wanted) {
           const visit = visitStats.current;
           const letter = wanted.toLowerCase();
