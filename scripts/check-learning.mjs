@@ -208,4 +208,41 @@ assert.deepEqual([...targetTokens(tokenize('I did my duties without complaining.
   assert.equal(normalizeStore({ lastExport: 'x' }).lastExport, 0);
 }
 
-console.log('learning checks passed (20 scenarios)');
+// 首页章节进度：练过/掌握/到期按学习记录推算，建议章节是第一个没练完的章
+{
+  const { chapterProgress, nextChapter } = await import('../src/learning.js');
+  const items = Array.from({ length: 6 }, (_, i) => toItem([`w${i}`, 'x'], 'sh2024', i));
+  const chapters = [{ name: 'U1', count: 2 }, { name: 'U2', count: 2 }, { name: 'U3', count: 2 }];
+  let rec = learn({}, items[0], true, '2026-10-01');
+  rec = learn(rec, items[1], false, '2026-10-01');
+  rec = learn(rec, items[2], true, '2026-10-01');
+  const progress = chapterProgress(items, chapters, rec, atNoon('2026-10-02'));
+  assert.deepEqual(progress.map(p => [p.status, p.learned, p.due]), [['done', 2, 2], ['active', 1, 1], ['new', 0, 0]]);
+  assert.equal(nextChapter(progress), 1);
+  rec = { ...rec, 'sh2024:0': { ...rec['sh2024:0'], mastered: true }, 'sh2024:1': { ...rec['sh2024:1'], mastered: true } };
+  assert.equal(chapterProgress(items, chapters, rec)[0].status, 'mastered');
+  assert.equal(nextChapter(chapterProgress(items, chapters, {})), 0);
+  assert.equal(normalizeStore({ book: 'review' }).lastBook, 'sh2024');
+  assert.equal(normalizeStore({ book: 'ielts' }).lastBook, 'ielts');
+  // 手动/章末标记「已学完」：练过一部分也显示已学习
+  const marked = chapterProgress(items, chapters, rec, atNoon('2026-10-02'), { 'sh2024:1': '2026-10-02' }, 'sh2024');
+  assert.deepEqual([marked[1].status, marked[1].doneDay], ['done', '2026-10-02']);
+  assert.equal(nextChapter(marked), 2);
+  assert.equal(chapterProgress(items, chapters, rec, atNoon('2026-10-02'), { 'ielts:1': '2026-10-02' }, 'sh2024')[1].status, 'active', '其他词库的标记不算');
+  assert.deepEqual(normalizeStore({ chapterDone: { 'ielts:0': '2026-10-25', bad: 'x', 'ielts:1': 5 } }).chapterDone, { 'ielts:0': '2026-10-25' });
+}
+
+// 今日复习按词库分开：雅思和上海六上不混
+{
+  const sh = toItem(['life', '生活'], 'sh2024', 0);
+  const ie = toItem(['cancel', '取消'], 'ielts', 0);
+  let rec = learn({}, sh, true, '2026-10-01');
+  rec = learn(rec, ie, true, '2026-10-01');
+  const day = atNoon('2026-10-02');
+  assert.deepEqual(dueItems(rec, day, 'ielts').map(item => item.learningKey), ['ielts:0']);
+  assert.deepEqual(dueItems(rec, day, 'sh2024').map(item => item.learningKey), ['sh2024:0']);
+  assert.equal(dueCount(rec, day, 'ielts'), 1);
+  assert.equal(dueCount(rec, day), 2);
+}
+
+console.log('learning checks passed (22 scenarios)');

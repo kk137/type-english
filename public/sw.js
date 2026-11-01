@@ -1,4 +1,4 @@
-const CACHE_NAME = 'type-english-v9';
+const CACHE_NAME = 'type-english-v13';
 const AUDIO_CACHE = 'type-english-audio-v1';
 const AUDIO_HOSTS = ['dict.youdao.com', 'fanyi.baidu.com'];
 const AUDIO_LIMIT = 1500;

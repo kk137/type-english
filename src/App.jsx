@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BOOKS, CHAPTER_SIZE, EXAMPLES_URL, STORE_KEY, addCounts, backupDue, clampVolume, KEYS_VERSION, dueCount, dueItems, exampleFor, exportPayload, isItemKey, isSentenceText, isSkip, localDay, migrateLegacyKeys, parseBackup, parseBook, readStore, recentDays, recordDaily, stableShuffle, streakDays, topEntries, unmaster, updateLearning, wrongItem, wrongKeyFor, wrongRecord } from './learning.js';
+import { BOOKS, CHAPTER_SIZE, EXAMPLES_URL, STORE_KEY, addCounts, backupDue, chapterProgress, clampVolume, KEYS_VERSION, dueCount, dueItems, exampleFor, exportPayload, isCourseBook, isItemKey, isSentenceText, isSkip, localDay, migrateLegacyKeys, nextChapter, parseBackup, parseBook, readStore, recentDays, recordDaily, stableShuffle, streakDays, topEntries, unmaster, updateLearning, wrongItem, wrongKeyFor, wrongRecord } from './learning.js';
 import { useSpeech } from './useSpeech.js';
 import { backupSupported, folderPermission, forgetFolder, loadFolder, pickFolder, readLatest, writeBackup } from './backup.js';
-import { CompletionDialog, PracticeArea, PracticeHeader, PracticeToolbar, StatsDialog } from './components.jsx';
+import { CompletionDialog, HomeView, PracticeArea, PracticeHeader, PracticeToolbar, StatsDialog } from './components.jsx';
 
 const HINT_AFTER = 3;
 const freshStats = () => ({ started: 0, ended: 0, correct: 0, wrong: 0, chars: 0 });
@@ -59,6 +59,11 @@ export default function App() {
   const [example, setExample] = useState(null);
   // 按住 ↑ 时浅灰显示整句，松手隐藏
   const [peek, setPeek] = useState(false);
+  // 打开先显示「学习进度」首页；点复习或某一章后进入练习页
+  const [view, setView] = useState('home');
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const [homeData, setHomeData] = useState(null);
   const typingTimer = useRef(null);
   const streakRef = useRef(0);
   const restoredPosition = useRef(null);
@@ -103,7 +108,8 @@ export default function App() {
 
     (async () => {
       if (store.book === 'review') {
-        const items = dueItems(store.learning);
+        // 只复习当前词库（上次练的普通词库）的到期词，不把雅思和上海六上混在一起
+        const items = dueItems(store.learning, Date.now(), store.lastBook);
         if (live) setData({ items, chapters: [{ name: '今日到期', count: items.length }] });
         return;
       }
@@ -271,10 +277,17 @@ export default function App() {
   const sentenceLike = Boolean(example) || isSentenceText(expected);
   const mode = store.book === 'review' ? 'due' : (reviewKind || 'normal');
 
-  useEffect(() => { if (current) speak(current.en); }, [data]);
+  useEffect(() => { if (current && viewRef.current === 'practice') speak(current.en); }, [data]);
   useEffect(() => { if (!stats.started || done) return undefined; const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, [stats.started, done]);
   useEffect(() => { setMisses(0); setHint(false); }, [index, round, chapter, store.book]);
   useEffect(() => { if (!done) setDoneHidden(false); }, [done]);
+  // 普通模式练到章末：记下「这一章已学完」和日期（首页显示用）
+  useEffect(() => {
+    if (!done || review || !isCourseBook(store.book)) return;
+    const key = `${store.book}:${chapter}`;
+    updateStore(value => (value.chapterDone?.[key] ? value : { ...value, chapterDone: { ...value.chapterDone, [key]: localDay() } }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [done]);
 
   const savePosition = useCallback((nextChapter, nextIndex, itemId) => {
     if (['review', 'wrong'].includes(store.book) || review) return;
@@ -409,7 +422,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = event => {
-      if (!current || done || showStats || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (!current || done || showStats || view !== 'practice' || event.metaKey || event.ctrlKey || event.altKey) return;
       if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(event.target?.tagName) || event.target?.isContentEditable) return;
       // Tab 是重听键：必须阻止浏览器把焦点移到下拉框/按钮，否则之后敲字母会被忽略。
       // 焦点已在控件上时上一行已返回，键盘用户仍可用 Tab 在控件间切换。
@@ -467,7 +480,7 @@ export default function App() {
     const onBlur = () => setPeek(false);
     window.addEventListener('blur', onBlur);
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onKeyUp); window.removeEventListener('blur', onBlur); };
-  }, [sentenceLike, current, example, done, showStats, expected, typed, locked, speak, skipCurrent, beep, finishWord, addWrong, store.hintMode]);
+  }, [sentenceLike, current, example, done, showStats, view, expected, typed, locked, speak, skipCurrent, beep, finishWord, addWrong, store.hintMode]);
 
   useEffect(() => {
     if (!typing) return undefined;
@@ -480,13 +493,59 @@ export default function App() {
   const elapsed = stats.started ? Math.floor(((stats.ended || now) - stats.started) / 1000) : 0;
   const accuracy = stats.correct + stats.wrong ? Math.round(stats.correct / (stats.correct + stats.wrong) * 100) : null;
   const wpm = elapsed > 3 ? Math.round(stats.chars / 5 / (elapsed / 60)) : 0;
-  const todayDue = dueCount(store.learning, now);
-  const books = BOOKS;
+  const todayDue = dueCount(store.learning, now, store.lastBook);
+  const shortName = id => BOOKS.find(book => book.id === id)?.name.replace(/（.*）$/, '') || id;
+  // 词库下拉里的「今日复习」写明是哪个词库的
+  const books = BOOKS.map(book => (book.id === 'review' ? { ...book, name: `今日复习 · ${shortName(store.lastBook)}` } : book));
 
   const selectBook = id => {
     if (locked || finishing.current) return;
     transitionId.current += 1;
-    updateStore(value => ({ ...value, book: id }));
+    updateStore(value => ({ ...value, book: id, lastBook: isCourseBook(id) ? id : value.lastBook }));
+  };
+
+  // 首页进度用的词库（上次练的普通词库）；在首页时加载，SW 有缓存
+  const homeBook = BOOKS.find(book => book.id === store.lastBook && book.url) || BOOKS[1];
+  useEffect(() => {
+    if (view !== 'home') return undefined;
+    let live = true;
+    setHomeData(value => (value?.book === homeBook.id ? value : null));
+    fetch(homeBook.url).then(response => { if (!response.ok) throw new Error(`服务器返回 ${response.status}`); return response.json(); })
+      .then(json => { if (live) setHomeData({ book: homeBook.id, ...parseBook(json, homeBook.id) }); })
+      .catch(error => { if (live) setHomeData({ book: homeBook.id, error: error.message || '网络连接异常' }); });
+    return () => { live = false; };
+  }, [view, homeBook.id, homeBook.url, reloadKey]);
+  const homeProgress = useMemo(() => (homeData?.items ? chapterProgress(homeData.items, homeData.chapters, store.learning, now, store.chapterDone, homeData.book) : []),
+    [homeData, store.learning, store.chapterDone, now]);
+  // 章节「已学完」标记：练到章末自动记；首页也可以手动补登或取消
+  const setChapterDone = (bookId, chapterIndex, on) => updateStore(value => {
+    const chapterDone = { ...value.chapterDone };
+    if (on) chapterDone[`${bookId}:${chapterIndex}`] = localDay();
+    else delete chapterDone[`${bookId}:${chapterIndex}`];
+    return { ...value, chapterDone };
+  });
+  const goHome = () => {
+    resetSession();
+    setShowStats(false);
+    setNow(Date.now());
+    setView('home');
+  };
+  // 从首页进入练习：强制重载，保证今日复习列表和章节位置是最新的
+  const startDueFromHome = () => {
+    updateStore(value => ({ ...value, book: 'review' }));
+    setReloadKey(value => value + 1);
+    setView('practice');
+  };
+  const openChapterFromHome = chapterIndex => {
+    const offset = (homeData?.chapters || []).slice(0, chapterIndex).reduce((sum, item) => sum + item.count, 0);
+    updateStore(value => {
+      const saved = value.positions?.[homeBook.id];
+      // 继续同一章时保留上次练到的词；换章从第一个词开始
+      const position = saved?.chapter === chapterIndex ? saved : { chapter: chapterIndex, index: 0, itemId: homeData?.items?.[offset]?.learningKey };
+      return { ...value, book: homeBook.id, lastBook: homeBook.id, positions: { ...value.positions, [homeBook.id]: position } };
+    });
+    setReloadKey(value => value + 1);
+    setView('practice');
   };
   const selectChapter = value => {
     if (locked || finishing.current) return;
@@ -628,28 +687,13 @@ export default function App() {
     ? <div className="load-error" role="alert"><p>词库加载失败：{loadError}</p><button className="primary" onClick={() => setReloadKey(value => value + 1)}>重新加载</button></div>
     : emptyText;
 
-  return <div className={`app theme-${store.theme} ${dictation ? 'dictation' : ''} ${listen ? 'listen' : ''} ${typing ? 'typing' : ''}`}>
-    <PracticeHeader books={books} book={store.book} chapters={chapterOptions} chapter={chapter} store={store}
-      stats={{ time: `${String(Math.floor(elapsed / 60)).padStart(2, '0')}:${String(elapsed % 60).padStart(2, '0')}`, wpm, accuracy, wrong: stats.wrong }}
-      due={todayDue} todayWords={today.words || 0} goal={store.goal} streak={streak}
-      onStats={() => { setNotice(''); setShowStats(true); }} onBook={selectBook} onChapter={selectChapter}
-      onTheme={() => updateStore(value => ({ ...value, theme: value.theme === 'light' ? 'dark' : 'light' }))} />
-    <PracticeArea items={chapterItems} index={index} combo={combo} current={current} example={example} peek={peek} expected={expected} typed={typed} hint={hint || store.hintMode} hintTip={hint} dictation={dictation} listen={listen} accent={store.accent}
-      record={current ? store.learning?.[current.learningKey] : null}
-      showGloss={showGloss} showPhonetic={showPhonetic} segment={store.segment} repeat={store.repeat} round={round} mode={mode}
-      onSpeak={() => speak(expected, true)} emptyText={emptyView} />
-    <PracticeToolbar sound={sound} keySound={keySound} showGloss={showGloss} showPhonetic={showPhonetic} dictation={dictation} listen={listen} onListen={toggleListen}
-      store={store} hint={store.hintMode} favourite={Boolean(wrongKeyFor(store.wrong, current))} index={index} total={chapterItems.length}
-      onPrevious={() => { if (!locked && !finishing.current) resetRound(Math.max(0, index - 1)); }} onSound={() => setSound(value => !value)}
-      onAccent={() => updateStore(value => ({ ...value, accent: value.accent === 'us' ? 'uk' : 'us' }))}
-      onKeySound={() => setKeySound(value => !value)} onGloss={() => setShowGloss(value => !value)}
-      onPhonetic={() => setShowPhonetic(value => !value)} onDictation={toggleDictation}
-      onRandom={toggleRandom}
-      onRepeat={repeat => updateStore(value => ({ ...value, repeat }))}
-      onVolume={volume => updateStore(value => ({ ...value, volume: clampVolume(volume, value.volume) }))}
-      onSegment={() => updateStore(value => ({ ...value, segment: !value.segment }))} onHint={toggleHintMode}
-      onExample={() => updateStore(value => ({ ...value, example: !value.example }))}
-      onFavourite={toggleFavourite} onNext={skipCurrent} />
+  const toggleTheme = () => updateStore(value => ({ ...value, theme: value.theme === 'light' ? 'dark' : 'light' }));
+  // 首页：当前词库今天到期的词（前几个用来预览）、最近一次练习时间
+  const dueWords = useMemo(() => dueItems(store.learning, now, homeBook.id).slice(0, 6).map(item => item.en), [store.learning, now, homeBook.id]);
+  const homeDue = dueCount(store.learning, now, homeBook.id);
+  const bookDue = Object.fromEntries(BOOKS.filter(book => book.url).map(book => [book.id, dueCount(store.learning, now, book.id)]));
+  const lastSeenAt = Object.values(store.learning || {}).reduce((latest, record) => (Number.isFinite(record?.lastSeen) ? Math.max(latest, record.lastSeen) : latest), 0);
+  const alerts = <>
     <div className="alerts" role="status">
       {updateReady && <button className="alert-pill" onClick={() => window.location.reload()}>发现新版本，点击刷新</button>}
       {storageFailed && <div className="alert-pill warn">⚠️ 学习记录没能保存到浏览器（存储空间满或隐私模式），请到「统计」里导出备份</div>}
@@ -667,14 +711,53 @@ export default function App() {
       </div>}
       {speechFailed && sound && <div className="alert-pill warn">🔇 在线发音加载失败，请检查网络（已改用系统朗读）</div>}
     </div>
-    {done && doneHidden && <button className="done-pill" onClick={() => setDoneHidden(false)}>🎉 本章已完成 · 查看成绩</button>}
-    {done && !doneHidden && <CompletionDialog onClose={() => setDoneHidden(true)} mode={mode} wpm={wpm} accuracy={accuracy} wrongCount={stats.wrong} wrongWords={wrongThisChapter.map(item => item.en)}
-      canNext={chapter + 1 < data.chapters.length} onReviewWrong={startWrongReview} onDictation={startDictation} onListen={startListen}
-      onReturn={exitReview} onRestart={restartChapter} onNext={() => selectChapter(chapter + 1)} />}
+  </>;
+  const statsDialog = <>
     {showStats && statsView && <StatsDialog view={statsView} today={today} goal={store.goal} streak={streak} notice={notice}
       onGoal={goal => updateStore(value => ({ ...value, goal }))}
       onUnmaster={key => updateStore(value => ({ ...value, learning: unmaster(value.learning, key) }))}
       backup={backup} onSetupBackup={setupBackup} onResumeBackup={resumeBackup} onStopBackup={stopBackup}
       onLetterPractice={startLetterPractice} onExport={exportData} onImport={importData} onClose={() => setShowStats(false)} />}
+  </>;
+
+  if (view === 'home') return <div className={`app home-mode theme-${store.theme}`}>
+    <HomeView store={store} books={BOOKS.filter(book => book.url)} bookDue={bookDue} homeBook={homeBook} homeData={homeData} progress={homeProgress}
+      recommended={nextChapter(homeProgress)} due={homeDue} dueWords={dueWords} lastSeen={lastSeenAt} now={now}
+      todayWords={today.words || 0} goal={store.goal} streak={streak}
+      onHomeBook={id => updateStore(value => ({ ...value, lastBook: id }))} onRetry={() => setReloadKey(value => value + 1)}
+      onStartDue={startDueFromHome} onOpenChapter={openChapterFromHome} onMarkDone={(index, on) => setChapterDone(homeBook.id, index, on)}
+      onStats={() => { setNotice(''); setShowStats(true); }} onTheme={toggleTheme} />
+    {alerts}
+    {statsDialog}
+  </div>;
+
+  return <div className={`app theme-${store.theme} ${dictation ? 'dictation' : ''} ${listen ? 'listen' : ''} ${typing ? 'typing' : ''}`}>
+    <PracticeHeader books={books} book={store.book} chapters={chapterOptions} chapter={chapter} store={store}
+      stats={{ time: `${String(Math.floor(elapsed / 60)).padStart(2, '0')}:${String(elapsed % 60).padStart(2, '0')}`, wpm, accuracy, wrong: stats.wrong }}
+      due={todayDue} todayWords={today.words || 0} goal={store.goal} streak={streak}
+      onStats={() => { setNotice(''); setShowStats(true); }} onBook={selectBook} onChapter={selectChapter}
+      onTheme={toggleTheme} onHome={() => { if (!locked && !finishing.current) goHome(); }} />
+    <PracticeArea items={chapterItems} index={index} combo={combo} current={current} example={example} peek={peek} expected={expected} typed={typed} hint={hint || store.hintMode} hintTip={hint} dictation={dictation} listen={listen} accent={store.accent}
+      record={current ? store.learning?.[current.learningKey] : null}
+      showGloss={showGloss} showPhonetic={showPhonetic} segment={store.segment} repeat={store.repeat} round={round} mode={mode}
+      onSpeak={() => speak(expected, true)} emptyText={emptyView} />
+    <PracticeToolbar sound={sound} keySound={keySound} showGloss={showGloss} showPhonetic={showPhonetic} dictation={dictation} listen={listen} onListen={toggleListen}
+      store={store} hint={store.hintMode} favourite={Boolean(wrongKeyFor(store.wrong, current))} index={index} total={chapterItems.length}
+      onPrevious={() => { if (!locked && !finishing.current) resetRound(Math.max(0, index - 1)); }} onSound={() => setSound(value => !value)}
+      onAccent={() => updateStore(value => ({ ...value, accent: value.accent === 'us' ? 'uk' : 'us' }))}
+      onKeySound={() => setKeySound(value => !value)} onGloss={() => setShowGloss(value => !value)}
+      onPhonetic={() => setShowPhonetic(value => !value)} onDictation={toggleDictation}
+      onRandom={toggleRandom}
+      onRepeat={repeat => updateStore(value => ({ ...value, repeat }))}
+      onVolume={volume => updateStore(value => ({ ...value, volume: clampVolume(volume, value.volume) }))}
+      onSegment={() => updateStore(value => ({ ...value, segment: !value.segment }))} onHint={toggleHintMode}
+      onExample={() => updateStore(value => ({ ...value, example: !value.example }))}
+      onFavourite={toggleFavourite} onNext={skipCurrent} />
+    {alerts}
+    {done && doneHidden && <button className="done-pill" onClick={() => setDoneHidden(false)}>🎉 本章已完成 · 查看成绩</button>}
+    {done && !doneHidden && <CompletionDialog onClose={() => setDoneHidden(true)} mode={mode} wpm={wpm} accuracy={accuracy} wrongCount={stats.wrong} wrongWords={wrongThisChapter.map(item => item.en)}
+      canNext={chapter + 1 < data.chapters.length} onReviewWrong={startWrongReview} onDictation={startDictation} onListen={startListen}
+      onReturn={exitReview} onRestart={restartChapter} onNext={() => selectChapter(chapter + 1)} />}
+    {statsDialog}
   </div>;
 }

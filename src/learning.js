@@ -8,6 +8,8 @@ export const BOOKS = [
 ];
 
 export const CHAPTER_SIZE = 20;
+// 首页「学习进度」可选的普通词库（今日复习、错题本是动态列表，没有章节进度）
+export const isCourseBook = id => BOOKS.some(book => book.id === id && book.url);
 export const STORE_KEY = 'type-english-react-v1';
 export const REVIEW_INTERVALS = [1, 2, 4, 7, 15];
 
@@ -46,6 +48,11 @@ export function normalizeStore(saved) {
   return {
     ...initialStore, ...value,
     book: BOOKS.some(book => book.id === value.book) ? value.book : initialStore.book,
+    // 首页展示进度的词库：上次练的普通词库；旧数据没有时取当前词库（是复习/错题本则回默认）
+    lastBook: isCourseBook(value.lastBook) ? value.lastBook : isCourseBook(value.book) ? value.book : initialStore.book,
+    // 练完一整章的日期：{ 'ielts:0': 'YYYY-MM-DD' }；章末自动记录，也可在首页手动标记
+    chapterDone: Object.fromEntries(Object.entries(asObject(value.chapterDone))
+      .filter(([key, day]) => /^[a-z0-9]+:\d+$/.test(key) && /^\d{4}-\d{2}-\d{2}$/.test(day))),
     positions: asObject(value.positions), wrong: wrongMap(value.wrong), learning: learningMap(value.learning),
     accent: ['us', 'uk'].includes(value.accent) ? value.accent : initialStore.accent,
     volume: clampVolume(value.volume, initialStore.volume),
@@ -194,17 +201,20 @@ function recordDueDay(record) {
   return '9999-12-31';
 }
 
-export function dueItems(learning, now = Date.now()) {
+// book：只取这个词库的记录（今日复习按词库分开，不把雅思和上海六上混在一起）；不传则全部
+const inBook = (record, book) => !book || record?.book === book;
+
+export function dueItems(learning, now = Date.now(), book = '') {
   const today = localDay(now);
   return Object.entries(learning || {})
-    .filter(([, record]) => record?.item && recordDueDay(record) <= today)
+    .filter(([, record]) => record?.item && inBook(record, book) && recordDueDay(record) <= today)
     .sort((a, b) => recordDueDay(a[1]).localeCompare(recordDueDay(b[1])))
     .map(([key, record]) => toItem(record.item, record.book, record.sourceIndex, key));
 }
 
-export function dueCount(learning, now = Date.now()) {
+export function dueCount(learning, now = Date.now(), book = '') {
   const today = localDay(now);
-  return Object.values(learning || {}).reduce((count, record) => count + (validRow(record?.item) && recordDueDay(record) <= today ? 1 : 0), 0);
+  return Object.values(learning || {}).reduce((count, record) => count + (validRow(record?.item) && inBook(record, book) && recordDueDay(record) <= today ? 1 : 0), 0);
 }
 
 export function updateLearning(learning, item, success, now = Date.now()) {
@@ -233,6 +243,40 @@ export function updateLearning(learning, item, success, now = Date.now()) {
       attempts: (previous.attempts || 0) + 1,
     },
   };
+}
+
+/**
+ * 每章学习进度（按学习记录推算，不另存数据）：
+ * learned 练过的词数（拼对或拼错都算练过），mastered 已掌握，due 今天到期，lastSeen 最近一次练习时间。
+ * status：mastered 全部掌握 / done 全部练过或练完过一整章 / active 练过一部分 / new 未开始。
+ * chapterDone：store.chapterDone（{ 'book:章序号': 完成日期 }），book 是词库 id。
+ */
+export function chapterProgress(items, chapters, learning, now = Date.now(), chapterDone = {}, book = '') {
+  const today = localDay(now);
+  let offset = 0;
+  return chapters.map((chapter, index) => {
+    const rows = items.slice(offset, offset + chapter.count);
+    offset += chapter.count;
+    let learned = 0; let mastered = 0; let due = 0; let lastSeen = 0;
+    rows.forEach(item => {
+      const record = learning?.[item.learningKey];
+      if (!record || !validRow(record.item)) return;
+      learned += 1;
+      if (record.mastered) mastered += 1;
+      if (recordDueDay(record) <= today) due += 1;
+      if (Number.isFinite(record.lastSeen)) lastSeen = Math.max(lastSeen, record.lastSeen);
+    });
+    const count = rows.length;
+    const doneDay = chapterDone?.[`${book}:${index}`] || '';
+    const status = count && mastered === count ? 'mastered' : count && (learned === count || doneDay) ? 'done' : learned ? 'active' : 'new';
+    return { index, name: chapter.name, count, learned, mastered, due, lastSeen, status, doneDay };
+  });
+}
+
+/** 建议下一步学的章节：第一个还没全部练过的章节；都练过了就停在最后一章。 */
+export function nextChapter(progress) {
+  const index = progress.findIndex(item => item.status === 'active' || item.status === 'new');
+  return index >= 0 ? index : Math.max(0, progress.length - 1);
 }
 
 /** 手动取消掌握：重新从 1 天间隔开始，今天即到期。 */

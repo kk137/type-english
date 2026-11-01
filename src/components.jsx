@@ -1,8 +1,124 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BOOKS, GOALS, REVIEW_INTERVALS, currentSegment, isSentenceText, isSkip, splitSegments, targetTokens, tokenize } from './learning.js';
+import { BOOKS, GOALS, REVIEW_INTERVALS, currentSegment, isSentenceText, isSkip, localDay, splitSegments, targetTokens, tokenize } from './learning.js';
 
-export function PracticeHeader({ books, book, chapters, chapter, store, stats, due, todayWords, goal, streak, onStats, onBook, onChapter, onTheme }) {
+// 「昨天 19:42」这类相对时间；按本地日历日算
+function whenLabel(time, now) {
+  if (!time) return '';
+  const day = localDay(time);
+  const clock = new Date(time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  if (day === localDay(now)) return `今天 ${clock}`;
+  const yesterday = new Date(now); yesterday.setHours(12, 0, 0, 0); yesterday.setDate(yesterday.getDate() - 1);
+  if (day === localDay(yesterday)) return `昨天 ${clock}`;
+  return `${day.slice(5).replace('-', '月')}日`;
+}
+
+const STATUS = {
+  mastered: { text: '★ 已掌握', className: 'complete' },
+  done: { text: '✓ 已学习', className: 'complete' },
+  active: { text: '正在学习', className: 'active' },
+  new: { text: '未开始', className: 'new' },
+};
+
+/** 首页：今天先做什么（到期复习 / 继续哪一章）+ 各章学习状态；点进去就是练习页。 */
+export function HomeView({ store, books, bookDue, homeBook, homeData, progress, recommended, due, dueWords, lastSeen, now, todayWords, goal, streak, onHomeBook, onRetry, onStartDue, onOpenChapter, onMarkDone, onStats, onTheme }) {
+  const next = progress[recommended];
+  const bookName = homeBook.name.replace(/（.*）$/, '');
+  const learnedChapters = progress.filter(item => item.status !== 'new').length;
+  return <>
+    <header>
+      <span className="brand">⌨️ 敲英语</span>
+      <span className="spacer" />
+      <button className={`chip goal ${todayWords >= goal ? 'met' : ''}`} onClick={onStats} title="今日完成 / 每日目标，点击查看统计">
+        🎯 今日 {todayWords}/{goal}{streak > 0 && ` · 🔥${streak} 天`}
+        <i style={{ width: `${Math.min(100, todayWords / goal * 100)}%` }} />
+      </button>
+      <button className="head-btn" onClick={onStats} title="学习统计、掌握情况、备份">📊 统计</button>
+      <button className="head-btn" onClick={onTheme} aria-label="切换深色 / 浅色模式">{store.theme === 'light' ? '🌙' : '☀️'}</button>
+    </header>
+    <div className="home">
+      <section className="home-intro">
+        <div><h1>你的学习进度</h1><p>已经学过的内容和今天该复习的词，都在这里。</p></div>
+        <p>{lastSeen ? <>上次学习：<b>{whenLabel(lastSeen, now)}</b></> : '还没有学习记录'}</p>
+      </section>
+
+      {/* 词库选择：打开就能选上海六上还是雅思；下面的复习和章节进度都跟着切换 */}
+      <div className="book-picker" role="group" aria-label="选择词库">
+        {books.map(book => {
+          const due = bookDue[book.id] || 0;
+          return <button key={book.id} className={book.id === homeBook.id ? 'on' : ''} aria-pressed={book.id === homeBook.id} onClick={() => onHomeBook(book.id)}>
+            <b>{book.name.replace(/（.*）$/, '')}</b>
+            <small>{book.name.match(/（(.*)）$/)?.[1].replace(/^.*·\s*/, '')} 个{due ? ` · 待复习 ${due}` : ''}</small>
+          </button>;
+        })}
+      </div>
+
+      <section className="home-overview">
+        <div className="home-card home-today">
+          <div className="eyebrow"><i />今天先做什么</div>
+          {due > 0 ? <>
+            <h2>⏰ 有 <b>{due} 个词</b> 到期复习</h2>
+            <p>都来自「{bookName}」，只复习这个词库。{next && <>复习完再继续学 <b>{next.name}</b>。</>}</p>
+            <div className="home-actions">
+              <button className="primary" onClick={onStartDue}>开始今日复习（{due}）</button>
+              {next && <button className="link" onClick={() => onOpenChapter(recommended)}>先学新词：{next.name} →</button>}
+            </div>
+          </> : <>
+            <h2>✅ 今天没有到期的复习</h2>
+            <p>{next ? <>接着学 <b>{next.name}</b>{next.learned ? `（已学 ${next.learned} / ${next.count}）` : ''}。</> : '选一章开始学习吧。'}</p>
+            <div className="home-actions">
+              {next && <button className="primary" onClick={() => onOpenChapter(recommended)}>{next.learned ? '继续学习' : '开始学习'}：{next.name}</button>}
+            </div>
+          </>}
+        </div>
+        <aside className="home-card home-due">
+          <h3>今天要复习 · {bookName}</h3>
+          {dueWords.length ? <div className="due-words">
+            {dueWords.map((word, index) => <span key={`${word}-${index}`}>{word}</span>)}
+            {due > dueWords.length && <span className="more">…还有 {due - dueWords.length} 个</span>}
+          </div> : <p className="none">没有到期的词 🎉</p>}
+          <p>拼对后按 {REVIEW_INTERVALS.join(' / ')} 天间隔自动安排复习；拼错次日重复。</p>
+        </aside>
+      </section>
+
+      <section className="home-card home-progress">
+        <div className="progress-head">
+          <div>
+            <h2>{bookName} · 章节进度</h2>
+            <p>练到一章结束即记为「已学习」（也可点卡片右下角手动标记）；连续 3 个不同日子拼对才算「已掌握」。{progress.length > 0 && ` 已开始 ${learnedChapters} / ${progress.length} 章。`}</p>
+          </div>
+        </div>
+        {homeData?.error ? <div className="load-error" role="alert"><p>词库加载失败：{homeData.error}</p><button className="primary" onClick={onRetry}>重新加载</button></div>
+          : !homeData ? <p className="muted">词库加载中…</p>
+            : <div className="units">{progress.map(item => {
+              const status = STATUS[item.status];
+              const isNext = item.index === recommended && item.status !== 'done' && item.status !== 'mastered';
+              // 卡片是 div（里面还有「标记已学完」按钮，不能嵌套 button），用 role=button + 回车/空格保持可用键盘进入
+              const open = () => onOpenChapter(item.index);
+              const learnedAll = item.learned === item.count;
+              return <div key={item.index} role="button" tabIndex={0} className={`unit ${item.status} ${isNext ? 'next' : ''}`} onClick={open}
+                onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); open(); } }}
+                title={`进入 ${item.name} 练习`}>
+                <span className="unit-top"><b>{item.name}</b><span className={`state ${status.className}`}>{status.text}</span></span>
+                <span className="unit-line">{item.learned
+                  ? `已学 ${item.learned} / ${item.count} · 已掌握 ${item.mastered}${item.due ? ` · 待复习 ${item.due}` : ''}`
+                  : `共 ${item.count} 个，还没开始`}</span>
+                <span className="unit-bar" aria-hidden="true"><i className="learned" style={{ width: `${item.count ? item.learned / item.count * 100 : 0}%` }} /><i className="mastered" style={{ width: `${item.count ? item.mastered / item.count * 100 : 0}%` }} /></span>
+                <span className="unit-foot">
+                  <small>{isNext ? '👉 建议从这里继续' : item.doneDay ? `${whenLabel(new Date(`${item.doneDay}T12:00:00`).getTime(), now).replace(/ \d\d:\d\d$/, '')}学完` : item.lastSeen ? `上次学习：${whenLabel(item.lastSeen, now)}` : '—'}</small>
+                  {item.status !== 'mastered' && !learnedAll && (item.learned > 0 || item.doneDay) && <button className="mark" onClick={event => { event.stopPropagation(); onMarkDone(item.index, !item.doneDay); }}
+                    title={item.doneDay ? '取消「已学习」标记' : '这章其实已经学完了，标记为已学习'}>{item.doneDay ? '取消标记' : '✓ 标记已学完'}</button>}
+                </span>
+              </div>;
+            })}</div>}
+        <div className="legend"><span><i className="dot mastered" />已掌握</span><span><i className="dot learned" />已学习</span><span><i className="dot current" />建议下一章</span><span><i className="dot todo" />未开始</span></div>
+      </section>
+    </div>
+  </>;
+}
+
+export function PracticeHeader({ books, book, chapters, chapter, store, stats, due, todayWords, goal, streak, onStats, onBook, onChapter, onTheme, onHome }) {
   return <header>
+    <button className="head-btn" onClick={onHome} title="回到学习进度首页">🏠 进度</button>
     <select aria-label="词库" value={book} onChange={event => onBook(event.target.value)}>
       {books.map(item => <option key={item.id} value={item.id}>{item.name}{item.id === 'review' ? `（${due}）` : ''}</option>)}
     </select>
