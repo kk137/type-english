@@ -1,4 +1,4 @@
-const CACHE_NAME = 'type-english-v13';
+const CACHE_NAME = 'type-english-v14';
 const AUDIO_CACHE = 'type-english-audio-v1';
 const AUDIO_HOSTS = ['dict.youdao.com', 'fanyi.baidu.com'];
 const AUDIO_LIMIT = 1500;
@@ -11,6 +11,7 @@ const APP_SHELL = [
   '/dicts/ielts-xdf.json',
   '/dicts/ielts-xdf-sentences.json',
   '/dicts/examples.json',
+  '/dicts/phrases.json',
 ];
 
 async function cacheAppShell() {

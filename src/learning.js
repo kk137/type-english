@@ -27,7 +27,7 @@ export function clampVolume(value, fallback = VOLUME_DEFAULT) {
 }
 
 const initialStore = {
-  book: 'sh2024', positions: {}, wrong: {}, learning: {}, accent: 'us', volume: VOLUME_DEFAULT, repeat: 1, random: false, segment: true, hintMode: false, example: true, shuffleSeed: 0,
+  book: 'sh2024', positions: {}, wrong: {}, learning: {}, accent: 'us', volume: VOLUME_DEFAULT, repeat: 1, random: false, segment: true, hintMode: false, example: true, phrase: true, shuffleSeed: 0,
   theme: window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark',
   goal: 50, daily: {}, letterErrors: {}, pairErrors: {}, missCount: {},
 };
@@ -61,6 +61,7 @@ export function normalizeStore(saved) {
     segment: typeof value.segment === 'boolean' ? value.segment : initialStore.segment,
     hintMode: typeof value.hintMode === 'boolean' ? value.hintMode : initialStore.hintMode,
     example: typeof value.example === 'boolean' ? value.example : initialStore.example,
+    phrase: typeof value.phrase === 'boolean' ? value.phrase : initialStore.phrase,
     shuffleSeed: Number.isSafeInteger(value.shuffleSeed) && value.shuffleSeed >= 0 ? value.shuffleSeed : initialStore.shuffleSeed,
     theme: ['light', 'dark'].includes(value.theme) ? value.theme : initialStore.theme,
     daily: asObject(value.daily), letterErrors: countMap(value.letterErrors), pairErrors: countMap(value.pairErrors),
@@ -393,13 +394,23 @@ export function currentSegment(segments, tokens, typedLength) {
   return index < 0 ? segments.length - 1 : index;
 }
 
+export const PHRASES_URL = '/dicts/phrases.json';
+/** 单词拼完后的短语：{ sh2024: { 词: [短语, 中文, 真题/课本来源] } }，查法同例句。 */
+export function phraseFor(phrases, item) {
+  if (!phrases || !item || isSentenceText(item.en) || item.en.includes(' ')) return null;
+  const key = item.en.toLowerCase();
+  const row = phrases[item.sourceBook]?.[key] || Object.values(phrases).map(map => map?.[key]).find(Boolean);
+  return Array.isArray(row) && typeof row[0] === 'string' && row[0].trim()
+    ? { kind: 'phrase', en: row[0].trim(), zh: row[1] || '', source: row[2] || '', gloss: null, sense: null } : null;
+}
+
 export const EXAMPLES_URL = '/dicts/examples.json';
 /** 单词拼完后的例句：按词库查，错题本/复习里的词按来源词库查，查不到再找其他词库。句子本身不配例句。 */
 export function exampleFor(examples, item) {
   if (!examples || !item || isSentenceText(item.en)) return null;
   const key = item.en.toLowerCase();
   const row = examples[item.sourceBook]?.[key] || Object.values(examples).map(map => map?.[key]).find(Boolean);
-  return Array.isArray(row) && typeof row[0] === 'string' && row[0].trim() ? { en: row[0].trim(), zh: row[1] || '', source: row[2] || '', gloss: Array.isArray(row[3]) ? row[3] : null,
+  return Array.isArray(row) && typeof row[0] === 'string' && row[0].trim() ? { kind: 'example', en: row[0].trim(), zh: row[1] || '', source: row[2] || '', gloss: Array.isArray(row[3]) ? row[3] : null,
     // row[4] = [词性, 句中意思, 是否在词表释义里]（雅思真题句可能用词表外的意思，照实标出）
     sense: Array.isArray(row[4]) && row[4][1] ? { pos: row[4][0] || '', text: row[4][1], inList: row[4][2] !== false } : null } : null;
 }

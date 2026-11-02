@@ -194,7 +194,7 @@ export function PracticeArea({ items, index, current: word, example, peek, expec
   const conceal = dictation || listen;
   // 例句阶段：显示例句和它的中文，没有逐词中文和音标
   const current = example ? { ...word, en: example.en, zh: example.zh, gloss: example.gloss, us: '', uk: '' } : word;
-  const sentence = example || isSentenceText(expected);
+  const sentence = Boolean(example) || isSentenceText(expected);
   const tokenEnd = (() => { const at = expected.indexOf(' ', typed.length); return at < 0 ? expected.length : at; })();
   const tokenStart = expected.lastIndexOf(' ', Math.max(0, typed.length - 1)) + 1;
   const currentWord = expected.slice(typed.length && expected[typed.length - 1] === ' ' ? typed.length : tokenStart, tokenEnd).replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '');
@@ -204,7 +204,9 @@ export function PracticeArea({ items, index, current: word, example, peek, expec
     {listen && <div className="listen-tip">🎧 听音拼写 · 按 Tab 再听一遍</div>}
     {showGloss && !listen && <div className={`meaning ${current.zh.length > 18 ? 'long' : ''}`}>{current.zh}</div>}
     {/* 不显示目标词的英文：它就在要敲的句子里，显示出来等于提前给答案 */}
-    {example && <div className="example-tag">📝 例句 ·
+    {example?.kind === 'phrase' && <div className="example-tag">🧩 短语 · 刚学的词常这样用
+      {example.source && <small title="这个短语在真题/课本原句里出现过">✅ {example.source}</small>}</div>}
+    {example && example.kind !== 'phrase' && <div className="example-tag">📝 例句 ·
       {example.sense ? <> 刚学的词在这里：{example.sense.pos} {example.sense.text}{!example.sense.inList && <em className="off-list" title="这个意思不在词表释义里，是真题里的另一种用法">词表外释义</em>}</> : ' 用上刚学的词'}
       {example.source && <small>{example.source}</small>}</div>}
     <SlotLine expected={expected} typed={typed} hint={hint} conceal={conceal} gloss={current.gloss} showGloss={showGloss && !listen} segment={segment} target={example ? word.en : null} peek={peek && sentence} wordHint={hintTip && sentence} />
@@ -237,7 +239,7 @@ const Tool = ({ icon, label, on, ...props }) => {
   return <button className={`tool ${toggle ? 'toggle' : ''} ${on ? 'on' : ''}`} aria-pressed={toggle ? Boolean(on) : undefined} onMouseDown={event => event.preventDefault()} {...props}><i>{icon}</i>{label}</button>;
 };
 
-export function PracticeToolbar({ sound, keySound, showGloss, showPhonetic, dictation, listen, onListen, store, hint, favourite, index, total, onPrevious, onSound, onAccent, onKeySound, onGloss, onPhonetic, onDictation, onRandom, onRepeat, onVolume, onSegment, onHint, onExample, onFavourite, onNext }) {
+export function PracticeToolbar({ sound, keySound, showGloss, showPhonetic, dictation, listen, onListen, store, hint, favourite, index, total, onPrevious, onSound, onAccent, onKeySound, onGloss, onPhonetic, onDictation, onRandom, onRepeat, onVolume, onSegment, onHint, onExample, onPhrase, onFavourite, onNext }) {
   const [more, setMore] = useState(false);
   const moreRef = useRef(null);
   useEffect(() => {
@@ -256,6 +258,7 @@ export function PracticeToolbar({ sound, keySound, showGloss, showPhonetic, dict
     <Tool icon="👁" label="默写" on={dictation} onClick={onDictation} title="默写模式：看中文拼英文" />
     <Tool icon="🎧" label="听写" on={listen} onClick={onListen} title="听写模式：只听读音拼英文" />
     <Tool icon="✂️" label="分段" on={store.segment} onClick={onSegment} title="长句（10 个词以上）分成几段来敲" />
+    <Tool icon="🧩" label="短语" on={store.phrase} onClick={onPhrase} title="单词拼完后，先拼一个含这个词的常用短语" />
     <Tool icon="📝" label="例句" on={store.example} onClick={onExample} title="单词拼完后，再拼一句含这个词的例句" />
     <Tool icon="💡" label="提示" on={hint} onClick={onHint} title={hint ? "提示已开：每个字母都会亮出来，点一下关闭" : "打开后每个字母都会亮出来；关着时按回车可临时提示一个字母"} />
     <Tool icon={favourite ? '★' : '☆'} label="收藏" on={favourite} onClick={onFavourite} title="收藏到错题本" />

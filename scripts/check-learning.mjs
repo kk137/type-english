@@ -252,4 +252,18 @@ assert.deepEqual([...targetTokens(tokenize('I did my duties without complaining.
   assert.equal(dueCount(rec, day), 2);
 }
 
-console.log('learning checks passed (22 scenarios)');
+// 短语：按来源词库查，找不到再找其他词库；词组/句子本身不配短语；短语开关默认开
+{
+  const { phraseFor } = await import('../src/learning.js');
+  const phrases = { sh2024: { break: ['take a break', '休息一下', ''] }, ielts: { impact: ['impact on', '影响', '剑桥雅思20'] } };
+  assert.deepEqual(phraseFor(phrases, toItem(['break', 'n.'], 'sh2024', 0)), { kind: 'phrase', en: 'take a break', zh: '休息一下', source: '', gloss: null, sense: null });
+  assert.equal(phraseFor(phrases, toItem(['impact', 'n.'], 'wrong', 0)).source, '剑桥雅思20');
+  assert.equal(phraseFor(phrases, toItem(['make plans', '制订计划'], 'sh2024p', 0)), null);
+  assert.equal(phraseFor(phrases, toItem(['missing', 'x'], 'ielts', 0)), null);
+  assert.equal(phraseFor(null, toItem(['break', 'n.'], 'sh2024', 0)), null);
+  assert.equal(normalizeStore({}).phrase, true);
+  assert.equal(normalizeStore({ phrase: false }).phrase, false);
+  assert.equal(normalizeStore({ phrase: 'x' }).phrase, true);
+}
+
+console.log('learning checks passed (23 scenarios)');

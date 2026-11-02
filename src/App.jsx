@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BOOKS, CHAPTER_SIZE, EXAMPLES_URL, STORE_KEY, addCounts, backupDue, chapterProgress, clampVolume, KEYS_VERSION, dueCount, dueItems, exampleFor, exportPayload, isCourseBook, isItemKey, isSentenceText, isSkip, localDay, migrateLegacyKeys, nextChapter, parseBackup, parseBook, readStore, recentDays, recordDaily, stableShuffle, streakDays, topEntries, unmaster, updateLearning, wrongItem, wrongKeyFor, wrongRecord } from './learning.js';
+import { BOOKS, CHAPTER_SIZE, EXAMPLES_URL, PHRASES_URL, phraseFor, STORE_KEY, addCounts, backupDue, chapterProgress, clampVolume, KEYS_VERSION, dueCount, dueItems, exampleFor, exportPayload, isCourseBook, isItemKey, isSentenceText, isSkip, localDay, migrateLegacyKeys, nextChapter, parseBackup, parseBook, readStore, recentDays, recordDaily, stableShuffle, streakDays, topEntries, unmaster, updateLearning, wrongItem, wrongKeyFor, wrongRecord } from './learning.js';
 import { useSpeech } from './useSpeech.js';
 import { backupSupported, folderPermission, forgetFolder, loadFolder, pickFolder, readLatest, writeBackup } from './backup.js';
 import { CompletionDialog, HomeView, PracticeArea, PracticeHeader, PracticeToolbar, StatsDialog } from './components.jsx';
@@ -57,6 +57,9 @@ export default function App() {
   // 例句：所有词库的例句表（一次加载），以及当前词拼完后正在拼的例句
   const [examples, setExamples] = useState(null);
   const [example, setExample] = useState(null);
+  // 短语表（一次加载）；followUps：当前词拼完后还要拼的短语/例句队列
+  const [phrases, setPhrases] = useState(null);
+  const followUps = useRef([]);
   // 按住 ↑ 时浅灰显示整句，松手隐藏
   const [peek, setPeek] = useState(false);
   // 打开先显示「学习进度」首页；点复习或某一章后进入练习页
@@ -87,7 +90,7 @@ export default function App() {
     transitionId.current += 1;
     finishing.current = false;
     lastKeyAt.current = 0;
-    setRound(0); setTyped(''); setLocked(false); setDone(false); setReview(null); setReviewKind(null); setExample(null);
+    setRound(0); setTyped(''); setLocked(false); setDone(false); setReview(null); setReviewKind(null); setExample(null); followUps.current = [];
     setWrongThisChapter([]); setStats(freshStats()); setMisses(0); setHint(false); setDictation(false); setListen(false);
     streakRef.current = 0; setCombo(null);
     visitHadIssue.current = false; visitStats.current = freshVisit();
@@ -268,6 +271,9 @@ export default function App() {
     fetch(EXAMPLES_URL).then(response => (response.ok ? response.json() : null))
       .then(json => { if (live && json && typeof json === 'object') setExamples(json); })
       .catch(() => { /* 没有例句表时只练单词 */ });
+    fetch(PHRASES_URL).then(response => (response.ok ? response.json() : null))
+      .then(json => { if (live && json && typeof json === 'object') setPhrases(json); })
+      .catch(() => { /* 没有短语表时跳过短语 */ });
     return () => { live = false; };
   }, []);
 
@@ -298,7 +304,7 @@ export default function App() {
     transitionId.current += 1;
     finishing.current = false;
     lastKeyAt.current = 0;
-    setIndex(nextIndex); setRound(nextRound); setTyped(''); setLocked(false); setExample(null);
+    setIndex(nextIndex); setRound(nextRound); setTyped(''); setLocked(false); setExample(null); followUps.current = [];
     if (nextRound === 0) {
       visitHadIssue.current = false; visitStats.current = freshVisit();
       savePosition(chapter, nextIndex, chapterItems[nextIndex]?.learningKey);
@@ -355,6 +361,18 @@ export default function App() {
     }));
   }, [updateStore]);
 
+  // 进入下一个跟练（短语或例句）；没有了返回 false
+  const startFollowUp = useCallback(() => {
+    const next = followUps.current.shift();
+    if (!next) return false;
+    transitionId.current += 1;
+    finishing.current = false;
+    lastKeyAt.current = 0;
+    setExample(next); setTyped(''); setLocked(false); setMisses(0); setHint(false);
+    speak(next.en);
+    return true;
+  }, [speak]);
+
   const finishWord = useCallback(async () => {
     if (finishing.current) return;
     finishing.current = true;
@@ -371,11 +389,11 @@ export default function App() {
       else { finishing.current = false; setLocked(false); setExample(null); setStats(value => ({ ...value, ended: Date.now() })); setDone(true); }
     };
     if (example) {
-      // 例句拼完：只记当天按键统计，不影响单词掌握度
+      // 短语/例句拼完：只记当天按键统计，不影响单词掌握度；短语后面还有例句就接着拼
       await new Promise(resolve => setTimeout(resolve, 1000));
       if (id !== transitionId.current) return;
       flushVisit(completedItem, 0);
-      goNext();
+      if (!startFollowUp()) goNext();
       return;
     }
     const moreRounds = round + 1 < store.repeat;
@@ -388,28 +406,26 @@ export default function App() {
       flushVisit(completedItem, 1);
       streakRef.current = successfulVisit ? streakRef.current + 1 : 0;
       setCombo(streakRef.current >= 3 ? { count: streakRef.current, id: Date.now() } : null);
-      const next = store.example ? exampleFor(examples, completedItem) : null;
-      if (next) {
-        // 单词按设定遍数拼完，接着拼一句含这个词的例句
+      // 单词按设定遍数拼完，接着拼含这个词的短语、再拼例句（各有开关）
+      followUps.current = [store.phrase && phraseFor(phrases, completedItem), store.example && exampleFor(examples, completedItem)].filter(Boolean);
+      if (followUps.current.length) {
         await new Promise(resolve => setTimeout(resolve, 300));
         if (id !== transitionId.current) return;
-        transitionId.current += 1;
-        finishing.current = false;
-        setExample(next); setTyped(''); setLocked(false); setMisses(0); setHint(false);
-        speak(next.en);
+        startFollowUp();
         return;
       }
       goNext();
     }
-  }, [current, example, examples, store.example, recordResult, flushVisit, speak, expected, round, store.repeat, resetRound, index, chapterItems.length]);
+  }, [current, example, examples, phrases, store.example, store.phrase, recordResult, flushVisit, speak, expected, round, store.repeat, resetRound, index, chapterItems.length, startFollowUp]);
 
   const skipCurrent = useCallback(() => {
     if (!current || locked || finishing.current) return;
     transitionId.current += 1;
     lastKeyAt.current = 0;
     if (example) {
-      // 跳过例句：单词已经结算过，直接下一个词
+      // 跳过短语/例句：单词已经结算过；短语后面还有例句就跳到例句，否则下一个词
       flushVisit(current, 0);
+      if (startFollowUp()) return;
       if (index + 1 < chapterItems.length) resetRound(index + 1);
       else { setExample(null); setStats(value => ({ ...value, ended: Date.now() })); setDone(true); }
       return;
@@ -419,7 +435,7 @@ export default function App() {
     addWrong(current); recordResult(current, false); flushVisit(current, 0);
     if (index + 1 < chapterItems.length) resetRound(index + 1);
     else { setStats(value => ({ ...value, ended: Date.now() })); setDone(true); }
-  }, [current, example, locked, addWrong, recordResult, flushVisit, index, chapterItems.length, resetRound]);
+  }, [current, example, locked, addWrong, recordResult, flushVisit, index, chapterItems.length, resetRound, startFollowUp]);
 
   useEffect(() => {
     const onKey = event => {
@@ -753,6 +769,7 @@ export default function App() {
       onVolume={volume => updateStore(value => ({ ...value, volume: clampVolume(volume, value.volume) }))}
       onSegment={() => updateStore(value => ({ ...value, segment: !value.segment }))} onHint={toggleHintMode}
       onExample={() => updateStore(value => ({ ...value, example: !value.example }))}
+      onPhrase={() => updateStore(value => ({ ...value, phrase: !value.phrase }))}
       onFavourite={toggleFavourite} onNext={skipCurrent} />
     {alerts}
     {done && doneHidden && <button className="done-pill" onClick={() => setDoneHidden(false)}>🎉 本章已完成 · 查看成绩</button>}
