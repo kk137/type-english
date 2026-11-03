@@ -62,6 +62,8 @@ export default function App() {
   const followUps = useRef([]);
   // 按住 ↑ 时浅灰显示整句，松手隐藏
   const [peek, setPeek] = useState(false);
+  // 敲错但还没删的字母：红色显示在当前位置，按退格删掉后才能继续
+  const [wrongKey, setWrongKey] = useState('');
   // 打开先显示「学习进度」首页；点复习或某一章后进入练习页
   const [view, setView] = useState('home');
   const viewRef = useRef(view);
@@ -283,6 +285,8 @@ export default function App() {
   const sentenceLike = Boolean(example) || isSentenceText(expected);
   const mode = store.book === 'review' ? 'due' : (reviewKind || 'normal');
 
+  // 换词、换遍、进入短语/例句时清掉还没删的红色错字
+  useEffect(() => { setWrongKey(''); }, [expected, index, round, chapter, store.book]);
   useEffect(() => { if (current && viewRef.current === 'practice') speak(current.en); }, [data]);
   useEffect(() => { if (!stats.started || done) return undefined; const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, [stats.started, done]);
   useEffect(() => { setMisses(0); setHint(false); }, [index, round, chapter, store.book]);
@@ -448,8 +452,11 @@ export default function App() {
       if (event.key === 'ArrowUp') { event.preventDefault(); if (sentenceLike) setPeek(true); return; }
       if (event.key === 'Enter') { event.preventDefault(); visitHadIssue.current = true; setHint(true); return; }
       if (event.key === 'Escape') { event.preventDefault(); skipCurrent(); return; }
+      // 敲错的字母先红色留在原位，按退格删掉才能继续（错误在敲错那一下已经计过，删掉不抵消）
+      if (event.key === 'Backspace') { event.preventDefault(); if (wrongKey) setWrongKey(''); return; }
       if (event.key.length !== 1) return;
       event.preventDefault();
+      if (wrongKey) { if (!isSkip(event.key)) { beep(false); setWrongKey(event.key); } return; }
       setTyping(true); clearTimeout(typingTimer.current);
       typingTimer.current = setTimeout(() => setTyping(false), 1500);
       let prefix = typed;
@@ -471,6 +478,7 @@ export default function App() {
         if (next.length === expected.length) finishWord();
       } else if (!isSkip(event.key)) {
         beep(false); if (!visitHadIssue.current) visitHadIssue.current = 'mistake';
+        setWrongKey(event.key);
         if (wanted) {
           const visit = visitStats.current;
           const letter = wanted.toLowerCase();
@@ -497,7 +505,7 @@ export default function App() {
     const onBlur = () => setPeek(false);
     window.addEventListener('blur', onBlur);
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onKeyUp); window.removeEventListener('blur', onBlur); };
-  }, [sentenceLike, current, example, done, showStats, view, expected, typed, locked, speak, skipCurrent, beep, finishWord, addWrong, store.hintMode]);
+  }, [sentenceLike, current, example, done, showStats, view, expected, typed, wrongKey, locked, speak, skipCurrent, beep, finishWord, addWrong, store.hintMode]);
 
   useEffect(() => {
     if (!typing) return undefined;
@@ -754,7 +762,7 @@ export default function App() {
       due={todayDue} todayWords={today.words || 0} goal={store.goal} streak={streak}
       onStats={() => { setNotice(''); setShowStats(true); }} onBook={selectBook} onChapter={selectChapter}
       onTheme={toggleTheme} onHome={() => { if (!locked && !finishing.current) goHome(); }} />
-    <PracticeArea items={chapterItems} index={index} combo={combo} current={current} example={example} peek={peek} expected={expected} typed={typed} hint={hint || store.hintMode} hintTip={hint} dictation={dictation} listen={listen} accent={store.accent}
+    <PracticeArea items={chapterItems} index={index} combo={combo} current={current} example={example} peek={peek} expected={expected} typed={typed} wrongKey={wrongKey} hint={hint || store.hintMode} hintTip={hint} dictation={dictation} listen={listen} accent={store.accent}
       record={current ? store.learning?.[current.learningKey] : null}
       showGloss={showGloss} showPhonetic={showPhonetic} segment={store.segment} repeat={store.repeat} round={round} mode={mode}
       onSpeak={() => speak(expected, true)} emptyText={emptyView} />
