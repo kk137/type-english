@@ -262,8 +262,8 @@ nav{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);display:flex;
 .book-picker button.on{background:var(--solid);border-color:var(--solid);color:#fff}
 .book-picker button.on small{color:rgba(255,255,255,.85)}
 @media(max-width:800px){.book-picker{grid-template-columns:repeat(2,1fr)}}
-/* 敲错还没删：当前位置红色显示错字，抖一下；按退格删掉才能继续 */
-.slot-en span.current.wrong,.slot-en span.current.wrong.ghost{color:var(--err-fg);background:var(--err-bg);box-shadow:0 0 0 3px var(--err-fg);animation:shake .25s ease-in-out}
+/* 拼错的字母红色（对的绿色），照样往后敲，可退格改正 */
+.slot-en span.done.wrong{color:var(--err-fg);background:var(--err-bg);text-shadow:none;border-radius:.12em;animation:shake .25s ease-in-out}
 .hint-tip.wrong-tip{color:var(--err-fg)}
 @keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-3px)}75%{transform:translateX(3px)}}
-@media(prefers-reduced-motion:reduce){.slot-en span.current.wrong{animation:none}}
+@media(prefers-reduced-motion:reduce){.slot-en span.done.wrong{animation:none}}

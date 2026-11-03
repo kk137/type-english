@@ -140,17 +140,17 @@ export function PracticeHeader({ books, book, chapters, chapter, store, stats, d
 
 // ghost：普通模式下没敲的字母占位但不显示（保留词长），提示时才亮出当前字母
 // faint：按住 ↑ 看整句 / 整词提示时，没敲的字母浅灰显示
-function Letter({ letter, index, typed, hint, conceal, ghost, faint, wrongKey }) {
+function Letter({ letter, index, typed, hint, conceal, ghost, faint }) {
   const isCurrent = index === typed.length;
-  // 敲错还没删：当前位置红色显示敲错的那个字母
-  if (isCurrent && wrongKey) return <span className="current wrong" aria-label={`敲错了 ${wrongKey}，按退格删除`}>{wrongKey}</span>;
+  // 已敲的字母：对的绿色、错的红色显示敲的那个字母（可退格改正）
+  if (index < typed.length && !isSkip(letter) && typed[index].toLowerCase() !== letter.toLowerCase()) return <span className="done wrong">{typed[index]}</span>;
   const covered = index >= typed.length && !(hint && isCurrent) && !isSkip(letter);
   const hidden = conceal && covered && !faint;
   return <span className={`${index < typed.length ? 'done' : ''} ${isCurrent ? 'current' : ''} ${hint && isCurrent ? 'reveal' : ''} ${faint && covered ? 'faint' : ghost && covered ? 'ghost' : ''}`}>{hidden ? '•' : letter}</span>;
 }
 
 // 词组和句子：每个词一条下划线槽，槽下写这个词的中文；长句分段，一次只显示一段
-function SlotLine({ expected, typed, wrongKey, hint, conceal, gloss, showGloss, segment, target, peek, wordHint }) {
+function SlotLine({ expected, typed, hint, conceal, gloss, showGloss, segment, target, peek, wordHint }) {
   const tokens = tokenize(expected);
   // 例句里的目标词加高亮底色（默写/听写时只高亮空槽，不露字母）
   const targets = target ? targetTokens(tokens, target) : null;
@@ -170,16 +170,16 @@ function SlotLine({ expected, typed, wrongKey, hint, conceal, gloss, showGloss, 
         let body;
         if (peek || (wordHint && state === 'now')) {
           // 按住 ↑：整句浅灰；整词提示：只把当前词浅灰亮出来
-          body = chars.map((letter, i) => <Letter key={i} letter={letter} index={token.start + i} typed={typed} hint={hint} faint wrongKey={wrongKey} />);
+          body = chars.map((letter, i) => <Letter key={i} letter={letter} index={token.start + i} typed={typed} hint={hint} faint />);
         } else if (conceal && state === 'todo') {
           // 默写/听写：还没开始的词一律等长空槽，不透露词长
           body = <span className="blank" />;
         } else if (conceal && state === 'now') {
           // 只显示已敲的字母和当前光标，后面的字母不渲染，同样不透露词长
           const upto = typed.length - token.start;
-          body = chars.slice(0, upto + 1).map((letter, i) => <Letter key={i} letter={letter} index={token.start + i} typed={typed} hint={hint} conceal wrongKey={wrongKey} />);
+          body = chars.slice(0, upto + 1).map((letter, i) => <Letter key={i} letter={letter} index={token.start + i} typed={typed} hint={hint} conceal />);
         } else {
-          body = chars.map((letter, i) => <Letter key={i} letter={letter} index={token.start + i} typed={typed} hint={hint} ghost wrongKey={wrongKey} />);
+          body = chars.map((letter, i) => <Letter key={i} letter={letter} index={token.start + i} typed={typed} hint={hint} ghost />);
         }
         const word = tokens.length > 1 ? gloss?.[from + offset] : null;
         return <div className={`slot ${state} ${conceal ? 'eq' : ''} ${targets?.has(from + offset) ? 'target' : ''}`} key={`${from + offset}-${token.text}`}>
@@ -191,12 +191,14 @@ function SlotLine({ expected, typed, wrongKey, hint, conceal, gloss, showGloss, 
   </>;
 }
 
-export function PracticeArea({ items, index, current: word, example, peek, expected, typed, wrongKey, hint, hintTip, dictation, listen, record, accent, showGloss, showPhonetic, segment, repeat, round, mode, combo, onSpeak, emptyText }) {
+export function PracticeArea({ items, index, current: word, example, peek, expected, typed, hint, hintTip, dictation, listen, record, accent, showGloss, showPhonetic, segment, repeat, round, mode, combo, onSpeak, emptyText }) {
   if (!word) return <main><div className="stage"><div className="empty">{emptyText}</div></div></main>;
   const conceal = dictation || listen;
   // 例句阶段：显示例句和它的中文，没有逐词中文和音标
   const current = example ? { ...word, en: example.en, zh: example.zh, gloss: example.gloss, us: '', uk: '' } : word;
   const sentence = Boolean(example) || isSentenceText(expected);
+  // 已敲的内容里有没有拼错的字母（红色）
+  const hasWrong = [...typed].some((ch, i) => !isSkip(expected[i] || '') && ch.toLowerCase() !== (expected[i] || '').toLowerCase());
   const tokenEnd = (() => { const at = expected.indexOf(' ', typed.length); return at < 0 ? expected.length : at; })();
   const tokenStart = expected.lastIndexOf(' ', Math.max(0, typed.length - 1)) + 1;
   const currentWord = expected.slice(typed.length && expected[typed.length - 1] === ' ' ? typed.length : tokenStart, tokenEnd).replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '');
@@ -211,7 +213,7 @@ export function PracticeArea({ items, index, current: word, example, peek, expec
     {example && example.kind !== 'phrase' && <div className="example-tag">📝 例句 ·
       {example.sense ? <> 刚学的词在这里：{example.sense.pos} {example.sense.text}{!example.sense.inList && <em className="off-list" title="这个意思不在词表释义里，是真题里的另一种用法">词表外释义</em>}</> : ' 用上刚学的词'}
       {example.source && <small>{example.source}</small>}</div>}
-    <SlotLine expected={expected} typed={typed} wrongKey={wrongKey} hint={hint} conceal={conceal} gloss={current.gloss} showGloss={showGloss && !listen} segment={segment} target={example ? word.en : null} peek={peek && sentence} wordHint={hintTip && sentence} />
+    <SlotLine expected={expected} typed={typed} hint={hint} conceal={conceal} gloss={current.gloss} showGloss={showGloss && !listen} segment={segment} target={example ? word.en : null} peek={peek && sentence} wordHint={hintTip && sentence} />
     {showPhonetic && !listen && (current[accent] || current.us || current.uk) && <button className="phonetic" onClick={onSpeak}>{accent === 'uk' ? '英' : '美'} /{current[accent] || current.us || current.uk}/</button>}
     {mode === 'wrong' && <div className="review-tag">📝 正在复习错词</div>}
     {mode === 'dictation' && <div className="review-tag">👁 正在默写本章</div>}
@@ -219,8 +221,8 @@ export function PracticeArea({ items, index, current: word, example, peek, expec
     {mode === 'letters' && <div className="review-tag">🔤 正在练易错字母组合</div>}
     {mode === 'due' && <div className="review-tag">⏰ 正在完成今日复习</div>}
     {peek && sentence && <div className="peek-badge">👀 正在看整句 · 松开 ↑ 隐藏</div>}
-    {wrongKey && <div className="hint-tip wrong-tip">⌫ 敲错了，按退格删掉再敲</div>}
-    {!wrongKey && hintTip && expected[typed.length] && (sentence
+    {hasWrong && <div className="hint-tip wrong-tip">{typed.length === expected.length ? '⌫ 有红色字母拼错了，按退格删掉改正' : '红色是拼错的字母，可以按退格删掉改正'}</div>}
+    {!hasWrong && hintTip && expected[typed.length] && (sentence
       ? <div className="hint-tip">💡 这个词是 <b>{currentWord}</b></div>
       : <div className="hint-tip">💡 下一个字母是 <b>{expected[typed.length]}</b></div>)}
     {repeat > 1 && !example && <div className="round">第 {round + 1} / {repeat} 遍</div>}
@@ -229,7 +231,7 @@ export function PracticeArea({ items, index, current: word, example, peek, expec
       <span><kbd>Tab</kbd>重听</span>
       {sentence && <span className={peek ? 'hot' : ''}><kbd>↑</kbd>按住看整句</span>}
       <span className={hintTip ? 'hot' : ''}><kbd>Enter</kbd>{sentence ? '提示当前词' : '提示字母'}</span>
-      <span className={wrongKey ? 'hot' : ''}><kbd>⌫</kbd>删除错字</span>
+      <span className={hasWrong ? 'hot' : ''}><kbd>⌫</kbd>删除改正</span>
       <span><kbd>Esc</kbd>跳过</span>
     </div>
     </div>

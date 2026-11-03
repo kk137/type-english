@@ -4,7 +4,6 @@ import { useSpeech } from './useSpeech.js';
 import { backupSupported, folderPermission, forgetFolder, loadFolder, pickFolder, readLatest, writeBackup } from './backup.js';
 import { CompletionDialog, HomeView, PracticeArea, PracticeHeader, PracticeToolbar, StatsDialog } from './components.jsx';
 
-const HINT_AFTER = 3;
 const freshStats = () => ({ started: 0, ended: 0, correct: 0, wrong: 0, chars: 0 });
 const freshVisit = () => ({ correct: 0, wrong: 0, ms: 0, letters: {}, pairs: {} });
 const ACTIVE_GAP = 5000;
@@ -62,8 +61,6 @@ export default function App() {
   const followUps = useRef([]);
   // 按住 ↑ 时浅灰显示整句，松手隐藏
   const [peek, setPeek] = useState(false);
-  // 敲错但还没删的字母：红色显示在当前位置，按退格删掉后才能继续
-  const [wrongKey, setWrongKey] = useState('');
   // 打开先显示「学习进度」首页；点复习或某一章后进入练习页
   const [view, setView] = useState('home');
   const viewRef = useRef(view);
@@ -285,8 +282,6 @@ export default function App() {
   const sentenceLike = Boolean(example) || isSentenceText(expected);
   const mode = store.book === 'review' ? 'due' : (reviewKind || 'normal');
 
-  // 换词、换遍、进入短语/例句时清掉还没删的红色错字
-  useEffect(() => { setWrongKey(''); }, [expected, index, round, chapter, store.book]);
   useEffect(() => { if (current && viewRef.current === 'practice') speak(current.en); }, [data]);
   useEffect(() => { if (!stats.started || done) return undefined; const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, [stats.started, done]);
   useEffect(() => { setMisses(0); setHint(false); }, [index, round, chapter, store.book]);
@@ -452,33 +447,43 @@ export default function App() {
       if (event.key === 'ArrowUp') { event.preventDefault(); if (sentenceLike) setPeek(true); return; }
       if (event.key === 'Enter') { event.preventDefault(); visitHadIssue.current = true; setHint(true); return; }
       if (event.key === 'Escape') { event.preventDefault(); skipCurrent(); return; }
-      // 敲错的字母先红色留在原位，按退格删掉才能继续（错误在敲错那一下已经计过，删掉不抵消）
-      if (event.key === 'Backspace') { event.preventDefault(); if (wrongKey) setWrongKey(''); return; }
+      // 退格：删掉最后一个敲的字母（连同它后面自动补上的空格/标点），敲错的字母可以删掉重敲
+      if (event.key === 'Backspace') {
+        event.preventDefault();
+        let back = typed;
+        while (back.length && isSkip(expected[back.length - 1])) back = back.slice(0, -1);
+        setTyped(back.slice(0, -1));
+        return;
+      }
       if (event.key.length !== 1) return;
       event.preventDefault();
-      if (wrongKey) { if (!isSkip(event.key)) { beep(false); setWrongKey(event.key); } return; }
+      if (isSkip(event.key)) return;   // 空格和标点自动跳过，敲了也不算
       setTyping(true); clearTimeout(typingTimer.current);
       typingTimer.current = setTimeout(() => setTyping(false), 1500);
       let prefix = typed;
       while (prefix.length < expected.length && isSkip(expected[prefix.length])) prefix += expected[prefix.length];
       const wanted = expected[prefix.length];
+      // 已经敲满但有红字：要先退格改正，不再往后敲
+      if (!wanted) { beep(false); return; }
       const keyAt = Date.now();
       if (lastKeyAt.current) visitStats.current.ms += Math.min(keyAt - lastKeyAt.current, ACTIVE_GAP);
       lastKeyAt.current = keyAt;
-      if (event.key.toLowerCase() === wanted?.toLowerCase()) {
+      const right = event.key.toLowerCase() === wanted.toLowerCase();
+      // 敲错也照样往后走：这一格记下敲的字母，界面上标红，可退格改正
+      let next = prefix + (right ? wanted : event.key);
+      while (next.length < expected.length && isSkip(expected[next.length])) next += expected[next.length];
+      setTyped(next);
+      setNow(Date.now());
+      const allRight = next.length === expected.length && [...next].every((ch, i) => ch.toLowerCase() === expected[i].toLowerCase());
+      if (right) {
         beep(true); setMisses(0); visitStats.current.correct += 1;
         if (store.hintMode) visitHadIssue.current = true;
-        let next = prefix + wanted;
-        while (next.length < expected.length && isSkip(expected[next.length])) next += expected[next.length];
         // 句子里的整词提示要等这个词敲完才消失；单词的字母提示敲对一个就消失
         if (!sentenceLike || next.length >= expected.length || expected[next.length - 1] === ' ') setHint(false);
-        setTyped(next);
         setStats(value => ({ ...value, started: value.started || Date.now(), correct: value.correct + 1, chars: value.chars + 1 }));
-        setNow(Date.now());
-        if (next.length === expected.length) finishWord();
-      } else if (!isSkip(event.key)) {
+        if (allRight) finishWord();
+      } else {
         beep(false); if (!visitHadIssue.current) visitHadIssue.current = 'mistake';
-        setWrongKey(event.key);
         if (wanted) {
           const visit = visitStats.current;
           const letter = wanted.toLowerCase();
@@ -490,7 +495,8 @@ export default function App() {
             visit.pairs[pair] = (visit.pairs[pair] || 0) + 1;
           }
         }
-        setMisses(value => { if (value + 1 >= HINT_AFTER) { visitHadIssue.current = true; setHint(true); } return value + 1; });
+        // 敲错照样往后走，不再「连错 3 次自动提示」（那是卡在同一个字母时用的）；需要提示按回车
+        setMisses(value => value + 1);
         if (!isSentenceText(expected) && Date.now() - lastErrorSpeak.current > 1500) {
           lastErrorSpeak.current = Date.now(); speak(expected);
         }
@@ -505,7 +511,7 @@ export default function App() {
     const onBlur = () => setPeek(false);
     window.addEventListener('blur', onBlur);
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onKeyUp); window.removeEventListener('blur', onBlur); };
-  }, [sentenceLike, current, example, done, showStats, view, expected, typed, wrongKey, locked, speak, skipCurrent, beep, finishWord, addWrong, store.hintMode]);
+  }, [sentenceLike, current, example, done, showStats, view, expected, typed, locked, speak, skipCurrent, beep, finishWord, addWrong, store.hintMode]);
 
   useEffect(() => {
     if (!typing) return undefined;
@@ -762,7 +768,7 @@ export default function App() {
       due={todayDue} todayWords={today.words || 0} goal={store.goal} streak={streak}
       onStats={() => { setNotice(''); setShowStats(true); }} onBook={selectBook} onChapter={selectChapter}
       onTheme={toggleTheme} onHome={() => { if (!locked && !finishing.current) goHome(); }} />
-    <PracticeArea items={chapterItems} index={index} combo={combo} current={current} example={example} peek={peek} expected={expected} typed={typed} wrongKey={wrongKey} hint={hint || store.hintMode} hintTip={hint} dictation={dictation} listen={listen} accent={store.accent}
+    <PracticeArea items={chapterItems} index={index} combo={combo} current={current} example={example} peek={peek} expected={expected} typed={typed} hint={hint || store.hintMode} hintTip={hint} dictation={dictation} listen={listen} accent={store.accent}
       record={current ? store.learning?.[current.learningKey] : null}
       showGloss={showGloss} showPhonetic={showPhonetic} segment={store.segment} repeat={store.repeat} round={round} mode={mode}
       onSpeak={() => speak(expected, true)} emptyText={emptyView} />
