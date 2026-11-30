@@ -15,6 +15,62 @@ export const REVIEW_INTERVALS = [1, 2, 4, 7, 15];
 
 export const GOALS = [20, 50, 100, 200];
 
+// 按「听音 → 分音 → 写字母」递进。每题明确写入音素，避免从通用词库的音标猜测规则。
+const phonics = (word, zh, phonemes, choices, answer, hint = '') => ({ word, zh, phonemes, choices, answer, hint });
+export const PHONICS_LESSONS = [
+  { id: 'repeat', title: '0. 跟读发音', subtitle: '听标准音，录下自己读的声音，再回放对照', intro: '录音只保存在这次练习里，不会上传，也不会保存到浏览器。', questions: [
+    phonics('sun', '太阳', ['/s/'], [], '', '舌头靠近上齿龈，轻轻送气，不带“呃”。'),
+    phonics('map', '地图', ['/m/'], [], '', '双唇闭合，鼻腔发声。'),
+    phonics('top', '顶部', ['/t/'], [], '', '舌尖碰上齿龈，短促放开，不带“呃”。'),
+    phonics('pen', '钢笔', ['/p/'], [], '', '双唇闭合后送气，手放嘴前能感觉到气流。'),
+    phonics('fan', '风扇', ['/f/'], [], '', '上齿轻碰下唇，持续吹气，不发声。'),
+    phonics('van', '面包车', ['/v/'], [], '', '口型和 /f/ 一样，但声带要振动。'),
+    phonics('ship', '船', ['/ʃ/'], [], '', '嘴唇微微噘起，持续送气。'),
+    phonics('chat', '聊天', ['/tʃ/'], [], '', '先挡住气流，再短促放开。'),
+  ] },
+  { id: 'sounds', title: '1. 听音拆分', subtitle: '先听清一个词里有几个声音', intro: '一个格子代表一个声音，不代表一个字母。', questions: [
+    phonics('map', '地图', ['/m/', '/æ/', '/p/'], ['2 个', '3 个', '4 个'], '3 个'),
+    phonics('sun', '太阳', ['/s/', '/ʌ/', '/n/'], ['2 个', '3 个', '4 个'], '3 个'),
+    phonics('fish', '鱼', ['/f/', '/ɪ/', '/ʃ/'], ['2 个', '3 个', '4 个'], '3 个', 'sh 是一个声音 /ʃ/。'),
+    phonics('ship', '船', ['/ʃ/', '/ɪ/', '/p/'], ['3 个', '4 个', '5 个'], '3 个', 'sh 是一个声音 /ʃ/。'),
+    phonics('chat', '聊天', ['/tʃ/', '/æ/', '/t/'], ['2 个', '3 个', '4 个'], '3 个', 'ch 是一个声音 /tʃ/。'),
+    phonics('ring', '戒指；响铃', ['/r/', '/ɪ/', '/ŋ/'], ['3 个', '4 个', '5 个'], '3 个', 'ng 是一个声音 /ŋ/。'),
+  ] },
+  { id: 'letters', title: '2. 单字母发音', subtitle: '听一个声音，选对应字母', intro: '先练最常见的一音一字母对应。', questions: [
+    phonics('map', '地图', ['/m/'], ['m', 'n', 'w'], 'm'), phonics('sun', '太阳', ['/s/'], ['s', 'c', 'z'], 's'),
+    phonics('top', '顶部', ['/t/'], ['t', 'd', 'p'], 't'), phonics('pen', '钢笔', ['/p/'], ['p', 'b', 'd'], 'p'),
+    phonics('van', '面包车', ['/v/'], ['v', 'f', 'w'], 'v'), phonics('zoo', '动物园', ['/z/'], ['z', 's', 'x'], 'z'),
+    phonics('cat', '猫', ['/æ/'], ['a', 'e', 'i'], 'a'), phonics('bed', '床', ['/e/'], ['a', 'e', 'i'], 'e'),
+    phonics('sit', '坐', ['/ɪ/'], ['e', 'i', 'o'], 'i'), phonics('hot', '热的', ['/ɑ/'], ['a', 'o', 'u'], 'o'),
+    phonics('cup', '杯子', ['/ʌ/'], ['a', 'o', 'u'], 'u'),
+  ] },
+  { id: 'cvc', title: '3. 三音词拼写', subtitle: '听一个词，按声音顺序拼出来', intro: '把完整词拆成 3 个声音，再选择对应的字母。', questions: [
+    phonics('map', '地图', ['/m/', '/æ/', '/p/'], ['m · a · p', 'm · e · p', 'n · a · p'], 'm · a · p'),
+    phonics('bed', '床', ['/b/', '/e/', '/d/'], ['b · e · d', 'b · a · d', 'p · e · d'], 'b · e · d'),
+    phonics('sit', '坐', ['/s/', '/ɪ/', '/t/'], ['s · i · t', 's · e · t', 'z · i · t'], 's · i · t'),
+    phonics('hot', '热的', ['/h/', '/ɑ/', '/t/'], ['h · o · t', 'h · a · t', 'h · o · d'], 'h · o · t'),
+    phonics('sun', '太阳', ['/s/', '/ʌ/', '/n/'], ['s · u · n', 's · o · n', 'z · u · n'], 's · u · n'),
+    phonics('fish', '鱼', ['/f/', '/ɪ/', '/ʃ/'], ['f · i · sh', 'f · e · sh', 'f · i · ch'], 'f · i · sh'),
+  ] },
+  { id: 'digraphs', title: '4. 特殊字母组合', subtitle: '两个字母也可能只表示一个声音', intro: 'sh、ch、th、ng、ck 是一个声音的常见写法。', questions: [
+    phonics('ship', '船', ['/ʃ/'], ['sh', 'ch', 'th'], 'sh'), phonics('chat', '聊天', ['/tʃ/'], ['ch', 'sh', 'ck'], 'ch'),
+    phonics('thin', '薄的', ['/θ/'], ['th', 'sh', 'ch'], 'th'), phonics('this', '这个', ['/ð/'], ['th', 'dh', 'ph'], 'th'),
+    phonics('ring', '戒指；响铃', ['/ŋ/'], ['ng', 'nk', 'gn'], 'ng'), phonics('back', '后面', ['/k/'], ['ck', 'ch', 'k'], 'ck'),
+  ] },
+  { id: 'silent-e', title: '5. 长元音与词尾 e', subtitle: '认识 a_e、i_e、o_e、u_e 的常见读音', intro: '词尾不发音的 e 常让前面的元音读字母名。', questions: [
+    phonics('cake', '蛋糕', ['/eɪ/'], ['a_e', 'ai', 'ay'], 'a_e'), phonics('time', '时间', ['/aɪ/'], ['i_e', 'ie', 'y'], 'i_e'),
+    phonics('home', '家', ['/oʊ/'], ['o_e', 'oa', 'ow'], 'o_e'), phonics('rule', '规则', ['/uː/'], ['u_e', 'oo', 'ew'], 'u_e'),
+    phonics('these', '这些', ['/iː/'], ['e_e', 'ee', 'ea'], 'e_e'),
+  ] },
+  { id: 'alternatives', title: '6. 同音不同拼写', subtitle: '同一个音，要选对它的字母组合', intro: '这是进阶练习。拼写有“通常”的位置倾向，也有需要记住的词。', questions: [
+    phonics('rain', '雨', ['/r/', '/eɪ/', '/n/'], ['ai', 'ay', 'a_e'], 'ai', 'ai 通常在词中。'), phonics('play', '玩', ['/p/', '/l/', '/eɪ/'], ['ai', 'ay', 'a_e'], 'ay', 'ay 通常在词尾。'),
+    phonics('boat', '船', ['/b/', '/oʊ/', '/t/'], ['oa', 'ow', 'o_e'], 'oa'), phonics('snow', '雪', ['/s/', '/n/', '/oʊ/'], ['oa', 'ow', 'o_e'], 'ow'),
+    phonics('coin', '硬币', ['/k/', '/ɔɪ/', '/n/'], ['oi', 'oy'], 'oi', 'oi 通常在词中。'), phonics('boy', '男孩', ['/b/', '/ɔɪ/'], ['oi', 'oy'], 'oy', 'oy 通常在词尾。'),
+    phonics('moon', '月亮', ['/m/', '/uː/', '/n/'], ['oo', 'u_e', 'ew'], 'oo'), phonics('flew', '飞（过去式）', ['/f/', '/l/', '/uː/'], ['oo', 'u_e', 'ew'], 'ew'),
+    phonics('cow', '奶牛', ['/k/', '/aʊ/'], ['ou', 'ow'], 'ow'), phonics('out', '外面', ['/aʊ/', '/t/'], ['ou', 'ow'], 'ou'),
+  ] },
+];
+
 export const VOLUME_MIN = 0;
 export const VOLUME_MAX = 100;
 export const VOLUME_DEFAULT = 80;
@@ -353,6 +409,16 @@ function hash(text) {
 
 export function stableShuffle(items, seed) {
   return [...items].sort((a, b) => hash(`${seed}:${a.learningKey}`) - hash(`${seed}:${b.learningKey}`));
+}
+
+/** 音形练习题：从 PHONICS_LESSONS 的固定题目中按 seed 稳定抽题。 */
+export function phonicsQuestions(lessonId, seed = Date.now(), count = 12) {
+  const lesson = PHONICS_LESSONS.find(item => item.id === lessonId);
+  if (!lesson) return [];
+  const mix = (list, salt) => [...list].sort((a, b) => hash(`${salt}:${a}`) - hash(`${salt}:${b}`));
+  // 题目顺序和选项顺序都按 seed 稳定打乱，避免正确答案总排在固定位置
+  return stableShuffle(lesson.questions.map((question, number) => ({ ...question, learningKey: `${lessonId}:${number}` })), `phonics:${lessonId}:${seed}`)
+    .slice(0, count).map(({ learningKey, ...question }) => ({ ...question, choices: mix(question.choices, `${seed}:${lessonId}:${question.word}:${question.answer}`) }));
 }
 
 export const isSkip = ch => !/[a-z0-9]/i.test(ch);

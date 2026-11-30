@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BOOKS, CHAPTER_SIZE, EXAMPLES_URL, PHRASES_URL, phraseFor, STORE_KEY, addCounts, backupDue, chapterProgress, clampVolume, KEYS_VERSION, dueCount, dueItems, exampleFor, exportPayload, isCourseBook, isItemKey, isSentenceText, isSkip, localDay, migrateLegacyKeys, nextChapter, parseBackup, parseBook, readStore, recentDays, recordDaily, stableShuffle, streakDays, topEntries, unmaster, updateLearning, wrongItem, wrongKeyFor, wrongRecord } from './learning.js';
+import { BOOKS, CHAPTER_SIZE, EXAMPLES_URL, PHONICS_LESSONS, PHRASES_URL, phraseFor, STORE_KEY, addCounts, backupDue, chapterProgress, clampVolume, KEYS_VERSION, dueCount, dueItems, exampleFor, exportPayload, isCourseBook, isItemKey, isSentenceText, isSkip, localDay, migrateLegacyKeys, nextChapter, parseBackup, parseBook, phonicsQuestions, readStore, recentDays, recordDaily, stableShuffle, streakDays, topEntries, unmaster, updateLearning, wrongItem, wrongKeyFor, wrongRecord } from './learning.js';
 import { useSpeech } from './useSpeech.js';
 import { backupSupported, folderPermission, forgetFolder, loadFolder, pickFolder, readLatest, writeBackup } from './backup.js';
-import { CompletionDialog, HomeView, PracticeArea, PracticeHeader, PracticeToolbar, StatsDialog } from './components.jsx';
+import { CompletionDialog, HomeView, PhonicsHome, PracticeArea, PracticeHeader, PracticeToolbar, RepeatPractice, SoundPractice, StatsDialog } from './components.jsx';
 
 const freshStats = () => ({ started: 0, ended: 0, correct: 0, wrong: 0, chars: 0 });
 const freshVisit = () => ({ correct: 0, wrong: 0, ms: 0, letters: {}, pairs: {} });
@@ -63,6 +63,10 @@ export default function App() {
   const [peek, setPeek] = useState(false);
   // 打开先显示「学习进度」首页；点复习或某一章后进入练习页
   const [view, setView] = useState('home');
+  const [soundItems, setSoundItems] = useState([]);
+  const [soundLesson, setSoundLesson] = useState(null);
+  const [soundIndex, setSoundIndex] = useState(0);
+  const [soundFeedback, setSoundFeedback] = useState(null);
   const viewRef = useRef(view);
   viewRef.current = view;
   const [homeData, setHomeData] = useState(null);
@@ -561,6 +565,20 @@ export default function App() {
     setNow(Date.now());
     setView('home');
   };
+  const startSoundPractice = () => setView('phonics');
+  const startPhonicsLesson = id => {
+    const lesson = PHONICS_LESSONS.find(item => item.id === id);
+    const questions = phonicsQuestions(id);
+    if (!lesson || !questions.length) return;
+    setSoundLesson(lesson); setSoundItems(questions); setSoundIndex(0); setSoundFeedback(null); setView('sound');
+    speak(questions[0].word, true);
+  };
+  const answerSound = choice => setSoundFeedback({ choice, correct: choice === soundItems[soundIndex]?.answer });
+  const nextSound = () => {
+    if (soundIndex + 1 >= soundItems.length) { setView('phonics'); return; }
+    const next = soundItems[soundIndex + 1];
+    setSoundIndex(value => value + 1); setSoundFeedback(null); speak(next.word, true);
+  };
   // 从首页进入练习：强制重载，保证今日复习列表和章节位置是最新的
   const startDueFromHome = () => {
     updateStore(value => ({ ...value, book: 'review' }));
@@ -751,12 +769,18 @@ export default function App() {
       onLetterPractice={startLetterPractice} onExport={exportData} onImport={importData} onClose={() => setShowStats(false)} />}
   </>;
 
+  if (view === 'phonics') return <div className={`app theme-${store.theme}`}><PhonicsHome lessons={PHONICS_LESSONS} onStart={startPhonicsLesson} onHome={goHome} /></div>;
+  if (view === 'sound' && soundLesson?.id === 'repeat') return <div className={`app theme-${store.theme}`}><RepeatPractice lesson={soundLesson} questions={soundItems} index={soundIndex}
+    onNext={nextSound} onSpeak={() => speak(soundItems[soundIndex]?.word, true)} onLessons={() => setView('phonics')} /></div>;
+  if (view === 'sound') return <div className={`app theme-${store.theme}`}><SoundPractice lesson={soundLesson} questions={soundItems} index={soundIndex} feedback={soundFeedback}
+    onAnswer={answerSound} onNext={nextSound} onSpeak={() => speak(soundItems[soundIndex]?.word, true)} onLessons={() => setView('phonics')} onHome={goHome} /></div>;
+
   if (view === 'home') return <div className={`app home-mode theme-${store.theme}`}>
     <HomeView store={store} books={BOOKS.filter(book => book.url)} bookDue={bookDue} homeBook={homeBook} homeData={homeData} progress={homeProgress}
       recommended={nextChapter(homeProgress)} due={homeDue} dueWords={dueWords} lastSeen={lastSeenAt} now={now}
       todayWords={today.words || 0} goal={store.goal} streak={streak}
       onHomeBook={id => updateStore(value => ({ ...value, lastBook: id }))} onRetry={() => setReloadKey(value => value + 1)}
-      onStartDue={startDueFromHome} onOpenChapter={openChapterFromHome} onMarkDone={(index, on) => setChapterDone(homeBook.id, index, on)}
+      onStartDue={startDueFromHome} onOpenChapter={openChapterFromHome} onMarkDone={(index, on) => setChapterDone(homeBook.id, index, on)} onSoundPractice={startSoundPractice}
       onStats={() => { setNotice(''); setShowStats(true); }} onTheme={toggleTheme} />
     {alerts}
     {statsDialog}

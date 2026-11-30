@@ -15,6 +15,8 @@ const {
   tokenize,
   splitSegments,
   currentSegment,
+  PHONICS_LESSONS,
+  phonicsQuestions,
 } = await import('../src/learning.js');
 
 const atNoon = day => new Date(`${day}T12:00:00`).getTime();
@@ -79,6 +81,36 @@ const shuffledB = stableShuffle([life, duplicate], 'seed:1').map(item => item.le
 assert.deepEqual(shuffledA, shuffledB);
 assert.equal(localDay(atNoon('2026-10-06')), '2026-10-06');
 assert.deepEqual(REVIEW_INTERVALS, [1, 2, 4, 7, 15]);
+
+// 音形拼写：每一层有固定、完整题目，进阶同音拼写不依赖教材词库偶然命中。
+{
+  assert.deepEqual(PHONICS_LESSONS.map(lesson => lesson.id), ['repeat', 'sounds', 'letters', 'cvc', 'digraphs', 'silent-e', 'alternatives']);
+  assert.ok(PHONICS_LESSONS.every(lesson => lesson.questions.length >= 5));
+  assert.equal(phonicsQuestions('sounds', 'test').length, 6);
+  assert.equal(phonicsQuestions('missing').length, 0);
+  // 选项必须含正确答案、不重复；多个种子下正确答案不能总在同一位置
+  for (const lesson of PHONICS_LESSONS.filter(item => item.id !== 'repeat')) {
+    const positions = new Set();
+    for (const seed of ['a', 'b', 'c', 'd', 'e', 'f']) {
+      for (const question of phonicsQuestions(lesson.id, seed, 99)) {
+        assert.ok(question.choices.includes(question.answer), `${lesson.id}/${question.word} 选项缺少答案`);
+        assert.equal(new Set(question.choices).size, question.choices.length, `${lesson.id}/${question.word} 选项重复`);
+        positions.add(question.choices.indexOf(question.answer));
+      }
+    }
+    assert.ok(positions.size > 1, `${lesson.id} 的正确答案位置固定`);
+  }
+  // 美式音标：不得出现英式 /ɒ/；单词在同一层内不重复
+  assert.ok(PHONICS_LESSONS.every(lesson => lesson.questions.every(question => !question.phonemes.some(sound => sound.includes('ɒ')))));
+  for (const lesson of PHONICS_LESSONS) {
+    const words = lesson.questions.map(question => `${question.word}:${question.phonemes.join('')}`);
+    assert.equal(new Set(words).size, words.length, `${lesson.id} 有重复题`);
+  }
+  const alternatives = phonicsQuestions('alternatives', 'test');
+  assert.ok(alternatives.every(question => question.choices.includes(question.answer)));
+  assert.ok(alternatives.some(question => question.answer === 'ai'));
+  assert.ok(alternatives.some(question => question.answer === 'ow'));
+}
 
 // 每日统计、连续打卡
 const {

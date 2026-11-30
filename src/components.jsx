@@ -20,7 +20,7 @@ const STATUS = {
 };
 
 /** 首页：今天先做什么（到期复习 / 继续哪一章）+ 各章学习状态；点进去就是练习页。 */
-export function HomeView({ store, books, bookDue, homeBook, homeData, progress, recommended, due, dueWords, lastSeen, now, todayWords, goal, streak, onHomeBook, onRetry, onStartDue, onOpenChapter, onMarkDone, onStats, onTheme }) {
+export function HomeView({ store, books, bookDue, homeBook, homeData, progress, recommended, due, dueWords, lastSeen, now, todayWords, goal, streak, onHomeBook, onRetry, onStartDue, onOpenChapter, onMarkDone, onSoundPractice, onStats, onTheme }) {
   const next = progress[recommended];
   const bookName = homeBook.name.replace(/（.*）$/, '');
   const learnedChapters = progress.filter(item => item.status !== 'new').length;
@@ -39,6 +39,11 @@ export function HomeView({ store, books, bookDue, homeBook, homeData, progress, 
       <section className="home-intro">
         <div><h1>你的学习进度</h1><p>已经学过的内容和今天该复习的词，都在这里。</p></div>
         <p>{lastSeen ? <>上次学习：<b>{whenLabel(lastSeen, now)}</b></> : '还没有学习记录'}</p>
+      </section>
+
+      <section className="sound-start home-card">
+        <div><span className="eyebrow"><i />音形拼写</span><h2>从听清声音，到选对字母组合</h2><p>按层练习：先拆音，再拼写；同音不同拼写放在最后练。</p></div>
+        <button className="primary" onClick={onSoundPractice}>🔊 开始音形拼写</button>
       </section>
 
       {/* 词库选择：打开就能选上海六上还是雅思；下面的复习和章节进度都跟着切换 */}
@@ -114,6 +119,84 @@ export function HomeView({ store, books, bookDue, homeBook, homeData, progress, 
       </section>
     </div>
   </>;
+}
+
+/** 音形映射：听完整单词，在同音的几个字母组合中选出这个词实际采用的写法。 */
+export function PhonicsHome({ lessons, onStart, onHome }) {
+  return <div className="sound-practice"><header><button className="head-btn" onClick={onHome}>🏠 进度</button><span className="brand">🔊 音形拼写</span></header>
+    <main><div className="phonics-home"><h1>听音，拆音，再拼写</h1><p>英语拼写从听清每一个声音开始。建议按顺序练，后面的内容会用到前面学过的本领。</p>
+      <div className="phonics-lessons">{lessons.map(lesson => <button key={lesson.id} onClick={() => onStart(lesson.id)}><b>{lesson.title}</b><span>{lesson.subtitle}</span><small>{lesson.questions.length} 题 · {lesson.id === 'alternatives' ? '进阶' : '基础'}</small></button>)}</div>
+    </div></main></div>;
+}
+
+/** 音形映射：先播放单词，再按当前层级选择声音数量、字母或字母组合。 */
+export function SoundPractice({ lesson, questions, index, feedback, onAnswer, onNext, onSpeak, onLessons, onHome }) {
+  const question = questions[index];
+  if (!question) return <main><div className="stage"><div className="empty">这一层暂时没有题目。</div><button className="primary" onClick={onLessons}>返回音形拼写</button></div></main>;
+  return <div className="sound-practice">
+    <header><button className="head-btn" onClick={onLessons}>‹ 音形拼写</button><span className="brand">{lesson.title}</span><span className="spacer" /><span className="sound-count">{index + 1} / {questions.length}</span></header>
+    <main><div className="stage sound-stage">
+      <p className="sound-kicker">{lesson.intro}</p>
+      <button className="sound-play" onClick={onSpeak} aria-label="播放单词发音">🔊</button>
+      <p className="sound-label">听一听：这个词怎么拼？</p>
+      {/* 「听音拆分」问的就是声音个数，答完再显示格子，否则数格子就知道答案 */}
+      {(lesson.id !== 'sounds' || feedback) && <div className="sound-boxes" aria-label="单词声音">{question.phonemes.map((sound, soundIndex) => <span key={`${sound}-${soundIndex}`}>{sound}</span>)}</div>}
+      <p className="sound-prompt">{lesson.id === 'sounds' ? '这个词有几个声音？' : '请选择正确答案'}</p>
+      <div className="sound-options">{question.choices.map(spelling => <button key={spelling} disabled={Boolean(feedback)}
+        className={feedback ? (spelling === question.answer ? 'right' : feedback.choice === spelling ? 'wrong' : '') : ''}
+        onClick={() => onAnswer(spelling)}>{spelling}</button>)}</div>
+      {feedback && <div className={`sound-result ${feedback.correct ? 'right' : 'wrong'}`}>
+        {feedback.correct ? '答对了' : '这次不对'}：<b>{question.word}</b><span>{question.phonemes.join(' ')}</span><small>{question.zh}{question.hint && ` · ${question.hint}`}</small>
+        <button className="primary" onClick={onNext}>{index + 1 === questions.length ? '完成本层' : '下一题'}</button>
+      </div>}
+    </div></main>
+  </div>;
+}
+
+/** 浏览器本地跟读：录音只留在内存里，切题或离开页面立即释放。 */
+export function RepeatPractice({ lesson, questions, index, onSpeak, onNext, onLessons }) {
+  const question = questions[index];
+  const [state, setState] = useState('idle');
+  const recorder = useRef(null);
+  const stream = useRef(null);
+  const audio = useRef(null);
+  const [recording, setRecording] = useState(null);
+  const latest = useRef(null);
+  latest.current = recording;
+  // 只在卸载时停止录音并释放麦克风；换题时只释放上一条录音
+  useEffect(() => () => {
+    if (recorder.current?.state === 'recording') { recorder.current.onstop = null; recorder.current.stop(); }
+    stream.current?.getTracks().forEach(track => track.stop());
+    if (latest.current) URL.revokeObjectURL(latest.current);
+  }, []);
+  useEffect(() => {
+    if (recorder.current?.state === 'recording') { recorder.current.onstop = null; recorder.current.stop(); stream.current?.getTracks().forEach(track => track.stop()); }
+    setState('idle'); setRecording(old => { if (old) URL.revokeObjectURL(old); return null; });
+  }, [index]);
+  if (!question) return null;
+  const start = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { setState('unsupported'); return; }
+    try {
+      stream.current = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const parts = [];
+      recorder.current = new MediaRecorder(stream.current);
+      recorder.current.ondataavailable = event => event.data.size && parts.push(event.data);
+      recorder.current.onstop = () => {
+        stream.current?.getTracks().forEach(track => track.stop()); stream.current = null;
+        setRecording(URL.createObjectURL(new Blob(parts, { type: recorder.current.mimeType || 'audio/webm' }))); setState('recorded');
+      };
+      recorder.current.start(); setState('recording');
+    } catch { setState('denied'); }
+  };
+  const stop = () => recorder.current?.state === 'recording' && recorder.current.stop();
+  return <div className="sound-practice"><header><button className="head-btn" onClick={onLessons}>‹ 音形拼写</button><span className="brand">{lesson.title}</span><span className="spacer" /><span className="sound-count">{index + 1} / {questions.length}</span></header>
+    <main><div className="stage repeat-stage"><p className="sound-kicker">{lesson.intro}</p><button className="sound-play" onClick={onSpeak} aria-label="播放标准发音">🔊</button>
+      <div className="repeat-sound">{question.phonemes[0]}</div><p className="repeat-word">例词：<b>{question.word}</b> · {question.zh}</p><p className="repeat-tip">{question.hint}</p>
+      {state === 'unsupported' && <p className="repeat-error">当前浏览器不支持录音。</p>}{state === 'denied' && <p className="repeat-error">没有获得麦克风权限。请在浏览器地址栏允许麦克风后重试。</p>}
+      {state === 'recording' ? <button className="recording" onClick={stop}>■ 停止录音</button> : <button className="record" onClick={start}>● 录下我的跟读</button>}
+      {recording && <><audio ref={audio} controls src={recording} /><p className="muted">先听自己的录音，再点一次上方扬声器对照标准音。</p></>}
+      <button className="primary repeat-done" onClick={onNext}>{index + 1 === questions.length ? '我已对照完成' : '读好了，下一音 →'}</button>
+    </div></main></div>;
 }
 
 export function PracticeHeader({ books, book, chapters, chapter, store, stats, due, todayWords, goal, streak, onStats, onBook, onChapter, onTheme, onHome }) {
