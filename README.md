@@ -126,7 +126,7 @@ npm run check                # 学习逻辑检查（零依赖）
 npm run build                # 生产构建到 dist/
 ```
 
-技术栈：React 19 + Vite 7，没有 TypeScript 和 CSS 框架。代码结构、存储格式、已知坑和改动记录见 [`HANDOFF.md`](HANDOFF.md)。
+技术栈：React 19 + Vite 7，没有 TypeScript 和 CSS 框架。
 
 ## 5. 致谢与许可
 
