@@ -1,4 +1,4 @@
-const CACHE_NAME = 'type-english-v15';
+const CACHE_NAME = 'type-english-v16';
 const AUDIO_CACHE = 'type-english-audio-v1';
 const AUDIO_HOSTS = ['dict.youdao.com', 'fanyi.baidu.com'];
 const AUDIO_LIMIT = 1500;
@@ -6,12 +6,6 @@ const APP_SHELL = [
   '/',
   '/manifest.webmanifest',
   '/icon.svg',
-  '/dicts/shanghai-6a-2024.json',
-  '/dicts/shanghai-6a-2024-phrases.json',
-  '/dicts/ielts-xdf.json',
-  '/dicts/ielts-xdf-sentences.json',
-  '/dicts/examples.json',
-  '/dicts/phrases.json',
 ];
 
 async function cacheAppShell() {

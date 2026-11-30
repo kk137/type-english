@@ -257,7 +257,7 @@ nav{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);display:flex;
 @media(max-width:600px){.phonics-lessons{grid-template-columns:1fr}.phonics-home{margin:28px auto}}
 @media(max-width:520px){.units{grid-template-columns:1fr}}
 .unit-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:auto}
-.unit .mark{padding:3px 9px;border:1px solid var(--border);border-radius:999px;background:var(--panel);color:var(--muted);font-size:11px;cursor:pointer;white-space:nowrap}
+.unit .mark,.progress-head .mark{padding:3px 9px;border:1px solid var(--border);border-radius:999px;background:var(--panel);color:var(--muted);font-size:11px;cursor:pointer;white-space:nowrap}
 .unit .mark:hover{border-color:var(--done);color:var(--ok-fg)}
 /* 首页词库选择：四个大按钮，选中的实心紫色 */
 .book-picker{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:0 0 16px}
@@ -267,6 +267,8 @@ nav{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);display:flex;
 .book-picker button small{color:var(--muted);font-size:12px}
 .book-picker button.on{background:var(--solid);border-color:var(--solid);color:#fff}
 .book-picker button.on small{color:rgba(255,255,255,.85)}
+.book-picker .add-book{border-style:dashed;background:transparent;color:var(--accent)}
+.home-empty{margin-top:16px;padding:20px 22px}.home-empty h2{margin:0 0 8px;font-size:17px;color:var(--text)}.home-empty p{margin:6px 0 0;color:var(--muted);font-size:13px;line-height:1.6}.home-empty b{color:var(--text);font-family:"SF Mono",Menlo,monospace}
 @media(max-width:800px){.book-picker{grid-template-columns:repeat(2,1fr)}}
 /* 拼错的字母红色（对的绿色），照样往后敲，可退格改正 */
 .slot-en span.done.wrong{color:var(--err-fg);background:var(--err-bg);text-shadow:none;border-radius:.12em;animation:shake .25s ease-in-out}

@@ -1,15 +1,7 @@
-export const BOOKS = [
-  { id: 'review', name: '今日复习' },
-  { id: 'sh2024', name: '上海新版六年级上册（2024 · 287）', url: '/dicts/shanghai-6a-2024.json' },
-  { id: 'sh2024p', name: '上海新版六上 · 词组与句子（125）', url: '/dicts/shanghai-6a-2024-phrases.json' },
-  { id: 'ielts', name: '新东方雅思词汇（3575）', url: '/dicts/ielts-xdf.json' },
-  { id: 'ieltss', name: '新东方雅思词汇 · 例句（3538）', url: '/dicts/ielts-xdf-sentences.json' },
-  { id: 'wrong', name: '错题本' },
-];
-
 export const CHAPTER_SIZE = 20;
-// 首页「学习进度」可选的普通词库（今日复习、错题本是动态列表，没有章节进度）
-export const isCourseBook = id => BOOKS.some(book => book.id === id && book.url);
+// 首页「学习进度」可选的普通词库：导入的词库，id 只含小写字母和数字（今日复习、错题本是动态列表，没有章节进度）
+const DYNAMIC_BOOKS = ['review', 'wrong'];
+export const isCourseBook = id => typeof id === 'string' && /^[a-z0-9]+$/.test(id) && !DYNAMIC_BOOKS.includes(id);
 export const STORE_KEY = 'type-english-react-v1';
 export const REVIEW_INTERVALS = [1, 2, 4, 7, 15];
 
@@ -103,7 +95,7 @@ export function normalizeStore(saved) {
   const value = asObject(saved);
   return {
     ...initialStore, ...value,
-    book: BOOKS.some(book => book.id === value.book) ? value.book : initialStore.book,
+    book: DYNAMIC_BOOKS.includes(value.book) || isCourseBook(value.book) ? value.book : initialStore.book,
     // 首页展示进度的词库：上次练的普通词库；旧数据没有时取当前词库（是复习/错题本则回默认）
     lastBook: isCourseBook(value.lastBook) ? value.lastBook : isCourseBook(value.book) ? value.book : initialStore.book,
     // 练完一整章的日期：{ 'ielts:0': 'YYYY-MM-DD' }；章末自动记录，也可在首页手动标记
@@ -170,6 +162,71 @@ export function parseBook(json, bookId) {
   let itemIndex = 0;
   const items = json.chapters.flatMap(section => section.rows.map(row => toItem(row, bookId, itemIndex++)));
   return { items, chapters: json.chapters.map(section => ({ name: section.name, count: section.rows.length })) };
+}
+
+const chunkChapters = rows => Array.from({ length: Math.ceil(rows.length / CHAPTER_SIZE) }, (_, index) => ({ name: `第 ${index + 1} 章`, rows: rows.slice(index * CHAPTER_SIZE, (index + 1) * CHAPTER_SIZE) }));
+const wordMap = value => Object.fromEntries(Object.entries(asObject(value)).filter(([, row]) => Array.isArray(row) && typeof row[0] === 'string' && row[0].trim()));
+// 没写 id 的词库按名字生成 id：同名文件再导入就是替换，学习记录照常对应
+const bookIdFor = name => `u${hash(name).toString(36)}`;
+
+/** CSV / TSV 文本 → 行数组；支持双引号包裹（内含逗号、换行，"" 表示一个引号）。 */
+function parseCsv(text) {
+  const sep = text.split('\n', 1)[0].includes('\t') ? '\t' : ',';
+  const rows = []; let row = []; let cell = ''; let quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i += 1; } else if (ch === '"') quoted = false; else cell += ch;
+    } else if (ch === '"' && !cell) quoted = true;
+    else if (ch === sep) { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+      row.push(cell); rows.push(row); row = []; cell = '';
+    } else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.map(cells => cells.map(value => value.trim()));
+}
+
+/**
+ * 导入的词库文件 → { id, name, chapters, examples, phrases }，出错抛中文错误。
+ * JSON：词库格式（数组或 { chapters }），可带 id、name，以及 examples / phrases（{ 小写单词: 行 }，单词拼完后接着拼）；
+ * CSV / TSV：每行「英文,中文,美音标,英音标,章节」，后三列可空，首行可以是表头；有章节列按章节分组，否则每 CHAPTER_SIZE 个一章。
+ */
+export function parseImport(text, fileName = '') {
+  const source = text.replace(/^\uFEFF/, '');
+  const baseName = fileName.replace(/\.[^.]+$/, '').trim() || '导入的词库';
+  if (/^\s*[[{]/.test(source)) {
+    let json;
+    try { json = JSON.parse(source); } catch { throw new Error('文件不是有效的 JSON'); }
+    const chapters = Array.isArray(json) ? chunkChapters(json) : json?.chapters;
+    if (!Array.isArray(chapters) || !chapters.length) throw new Error('词库文件格式不对');
+    chapters.forEach((chapter, index) => {
+      if (!Array.isArray(chapter?.rows) || !chapter.rows.length || !chapter.rows.every(validRow)) throw new Error(`第 ${index + 1} 章格式不对：每行要有英文和中文`);
+    });
+    const name = typeof json.name === 'string' && json.name.trim() ? json.name.trim() : baseName;
+    return {
+      id: isCourseBook(json.id) ? json.id : bookIdFor(name), name,
+      chapters: chapters.map((chapter, index) => ({ name: typeof chapter.name === 'string' && chapter.name.trim() ? chapter.name.trim() : `第 ${index + 1} 章`, rows: chapter.rows })),
+      examples: wordMap(json.examples), phrases: wordMap(json.phrases),
+    };
+  }
+  const rows = parseCsv(source).filter(cells => cells.some(Boolean));
+  if (rows.length && /^(英文|英语|单词|word|english)$/i.test(rows[0][0])) rows.shift();
+  if (!rows.length) throw new Error('文件里没有词');
+  const bad = rows.find(cells => !cells[0] || !cells[1]);
+  if (bad) throw new Error(`「${bad.filter(Boolean).join(' ')}」缺少英文或中文`);
+  const items = rows.map(([en, zh, us = '', uk = '']) => [en, zh, us, uk]);
+  let chapters = chunkChapters(items);
+  if (rows.some(cells => cells[4])) {
+    chapters = [];
+    rows.forEach((cells, index) => {
+      const last = chapters[chapters.length - 1];
+      const name = cells[4] || last?.name || '第 1 章';
+      if (last?.name === name) last.rows.push(items[index]); else chapters.push({ name, rows: [items[index]] });
+    });
+  }
+  return { id: bookIdFor(baseName), name: baseName, chapters, examples: {}, phrases: {} };
 }
 
 export const KEYS_VERSION = 2;
@@ -460,7 +517,6 @@ export function currentSegment(segments, tokens, typedLength) {
   return index < 0 ? segments.length - 1 : index;
 }
 
-export const PHRASES_URL = '/dicts/phrases.json';
 /** 单词拼完后的短语：{ sh2024: { 词: [短语, 中文, 真题/课本来源] } }，查法同例句。 */
 export function phraseFor(phrases, item) {
   if (!phrases || !item || isSentenceText(item.en) || item.en.includes(' ')) return null;
@@ -470,7 +526,6 @@ export function phraseFor(phrases, item) {
     ? { kind: 'phrase', en: row[0].trim(), zh: row[1] || '', source: row[2] || '', gloss: null, sense: null } : null;
 }
 
-export const EXAMPLES_URL = '/dicts/examples.json';
 /** 单词拼完后的例句：按词库查，错题本/复习里的词按来源词库查，查不到再找其他词库。句子本身不配例句。 */
 export function exampleFor(examples, item) {
   if (!examples || !item || isSentenceText(item.en)) return null;

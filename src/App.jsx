@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BOOKS, CHAPTER_SIZE, EXAMPLES_URL, PHONICS_LESSONS, PHRASES_URL, phraseFor, STORE_KEY, addCounts, backupDue, chapterProgress, clampVolume, KEYS_VERSION, dueCount, dueItems, exampleFor, exportPayload, isCourseBook, isItemKey, isSentenceText, isSkip, localDay, migrateLegacyKeys, nextChapter, parseBackup, parseBook, phonicsQuestions, readStore, recentDays, recordDaily, stableShuffle, streakDays, topEntries, unmaster, updateLearning, wrongItem, wrongKeyFor, wrongRecord } from './learning.js';
+import { CHAPTER_SIZE, PHONICS_LESSONS, phraseFor, STORE_KEY, addCounts, backupDue, chapterProgress, clampVolume, KEYS_VERSION, dueCount, dueItems, exampleFor, exportPayload, isCourseBook, isItemKey, isSentenceText, isSkip, localDay, migrateLegacyKeys, nextChapter, parseBackup, parseBook, parseImport, phonicsQuestions, readStore, recentDays, recordDaily, stableShuffle, streakDays, topEntries, unmaster, updateLearning, wrongItem, wrongKeyFor, wrongRecord } from './learning.js';
 import { useSpeech } from './useSpeech.js';
+import { deleteBook, loadLibrary, saveBook } from './library.js';
 import { backupSupported, folderPermission, forgetFolder, loadFolder, pickFolder, readLatest, writeBackup } from './backup.js';
 import { CompletionDialog, HomeView, PhonicsHome, PracticeArea, PracticeHeader, PracticeToolbar, RepeatPractice, SoundPractice, StatsDialog } from './components.jsx';
 
@@ -39,7 +40,6 @@ export default function App() {
   const [hint, setHint] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [reloadKey, setReloadKey] = useState(0);
-  const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   // Service Worker 换成新版本后提示手动刷新（孩子可能正练到一半，不自动刷新）
   const [updateReady, setUpdateReady] = useState(false);
@@ -59,6 +59,8 @@ export default function App() {
   // 短语表（一次加载）；followUps：当前词拼完后还要拼的短语/例句队列
   const [phrases, setPhrases] = useState(null);
   const followUps = useRef([]);
+  // 导入的词库（IndexedDB）；null = 还在读取
+  const [library, setLibrary] = useState(null);
   // 按住 ↑ 时浅灰显示整句，松手隐藏
   const [peek, setPeek] = useState(false);
   // 打开先显示「学习进度」首页；点复习或某一章后进入练习页
@@ -102,7 +104,7 @@ export default function App() {
   useEffect(() => {
     let live = true;
     setData({ items: [], chapters: [] });
-    setLoadError(''); setLoading(false);
+    setLoadError('');
     resetSession();
     const saved = store.positions?.[store.book];
     const rawSavedChapter = Number.isInteger(saved?.chapter) ? saved.chapter : 0;
@@ -124,16 +126,10 @@ export default function App() {
         if (live) setData({ items: rows, chapters: [{ name: '错题本', count: rows.length }] });
         return;
       }
-      const book = BOOKS.find(item => item.id === store.book) || BOOKS[1];
-      setLoading(true);
-      let response;
-      try { response = await fetch(book.url); } catch { throw new Error('网络连接异常'); }
-      if (!response.ok) throw new Error(`服务器返回 ${response.status}`);
-      let json;
-      try { json = await response.json(); } catch { throw new Error('词库文件不是有效的 JSON'); }
-      if (!live) return;
-      const loaded = parseBook(json, book.id);
-      setLoading(false);
+      if (!library) return;
+      const book = library.find(item => item.id === store.book);
+      if (!book) throw new Error('这个词库还没导入，请回首页导入');
+      const loaded = parseBook(book, book.id);
       const safeChapter = Math.min(savedChapter, Math.max(0, loaded.chapters.length - 1));
       if (safeChapter !== rawSavedChapter || savedIndex !== rawSavedIndex) {
         restoredPosition.current = { chapter: safeChapter, index: 0 };
@@ -141,25 +137,21 @@ export default function App() {
         updateStore(value => ({ ...value, positions: { ...value.positions, [store.book]: { chapter: safeChapter, index: 0, itemId: loaded.items[loaded.chapters.slice(0, safeChapter).reduce((sum, item) => sum + item.count, 0)]?.learningKey } } }));
       }
       setData(loaded);
-    })().catch(error => { if (live) { setLoading(false); setLoadError(error.message || '未知错误'); } });
+    })().catch(error => { if (live) setLoadError(error.message || '未知错误'); });
     return () => { live = false; };
-  }, [store.book, store.book === 'wrong' ? store.wrong : null, reloadKey, resetSession]);
+  }, [store.book, store.book === 'wrong' ? store.wrong : null, reloadKey, resetSession, library]);
 
   // 旧数据迁移：错题本、最常拼错词改为按 learningKey 记录。需要全部词库才能对应，失败则下次启动再试。
   useEffect(() => {
     if (store.keysVersion === KEYS_VERSION) return undefined;
     const legacy = Object.values(store.wrong).some(entry => Array.isArray(entry)) || Object.keys(store.missCount).some(key => !isItemKey(key));
     if (!legacy) { updateStore(value => ({ ...value, keysVersion: KEYS_VERSION })); return undefined; }
-    let live = true;
-    Promise.all(BOOKS.filter(book => book.url).map(async book => {
-      const response = await fetch(book.url);
-      if (!response.ok) throw new Error(String(response.status));
-      return [book.id, parseBook(await response.json(), book.id).items];
-    })).then(entries => {
-      if (live) updateStore(value => (value.keysVersion === KEYS_VERSION ? value : migrateLegacyKeys(value, Object.fromEntries(entries))));
-    }).catch(() => { /* 离线且未缓存词库时保留旧 key，下次再迁移 */ });
-    return () => { live = false; };
-  }, [store.keysVersion, updateStore]);
+    // 没导入词库时保留旧 key，导入后再迁移
+    if (!library?.length) return undefined;
+    const entries = library.map(book => [book.id, parseBook(book, book.id).items]);
+    updateStore(value => (value.keysVersion === KEYS_VERSION ? value : migrateLegacyKeys(value, Object.fromEntries(entries))));
+    return undefined;
+  }, [store.keysVersion, updateStore, library]);
 
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return undefined;
@@ -271,14 +263,15 @@ export default function App() {
 
   useEffect(() => {
     let live = true;
-    fetch(EXAMPLES_URL).then(response => (response.ok ? response.json() : null))
-      .then(json => { if (live && json && typeof json === 'object') setExamples(json); })
-      .catch(() => { /* 没有例句表时只练单词 */ });
-    fetch(PHRASES_URL).then(response => (response.ok ? response.json() : null))
-      .then(json => { if (live && json && typeof json === 'object') setPhrases(json); })
-      .catch(() => { /* 没有短语表时跳过短语 */ });
+    loadLibrary().then(books => { if (live) setLibrary(books); }).catch(() => { if (live) setLibrary([]); });
     return () => { live = false; };
   }, []);
+  // 例句、短语随词库一起导入：{ 词库 id: { 小写单词: 行 } }，没有就只练单词
+  useEffect(() => {
+    if (!library) return;
+    setExamples(Object.fromEntries(library.map(book => [book.id, book.examples || {}])));
+    setPhrases(Object.fromEntries(library.map(book => [book.id, book.phrases || {}])));
+  }, [library]);
 
   const current = chapterItems[index];
   // 例句阶段：要敲的是例句，单词本身的学习记录在进入例句前已经结算
@@ -529,9 +522,12 @@ export default function App() {
   const accuracy = stats.correct + stats.wrong ? Math.round(stats.correct / (stats.correct + stats.wrong) * 100) : null;
   const wpm = elapsed > 3 ? Math.round(stats.chars / 5 / (elapsed / 60)) : 0;
   const todayDue = dueCount(store.learning, now, store.lastBook);
-  const shortName = id => BOOKS.find(book => book.id === id)?.name.replace(/（.*）$/, '') || id;
-  // 词库下拉里的「今日复习」写明是哪个词库的
-  const books = BOOKS.map(book => (book.id === 'review' ? { ...book, name: `今日复习 · ${shortName(store.lastBook)}` } : book));
+  // 普通词库 = 导入的词库；名字后括号里是条数（首页、下拉、统计都按这个格式取短名）
+  const courseBooks = useMemo(() => (library || []).map(book => ({ id: book.id, name: `${book.name}（${book.chapters.reduce((sum, chapter) => sum + chapter.rows.length, 0)}）` })), [library]);
+  const shortName = id => courseBooks.find(book => book.id === id)?.name.replace(/（.*）$/, '') || id;
+  // 词库下拉里的「今日复习」写明是哪个词库的；当前词库已删除时也留在下拉里，避免选中项对不上
+  const books = [{ id: 'review', name: `今日复习 · ${shortName(store.lastBook)}` }, ...courseBooks,
+    ...(isCourseBook(store.book) && !courseBooks.some(book => book.id === store.book) ? [{ id: store.book, name: '（未导入的词库）' }] : []), { id: 'wrong', name: '错题本' }];
 
   const selectBook = id => {
     if (locked || finishing.current) return;
@@ -540,16 +536,12 @@ export default function App() {
   };
 
   // 首页进度用的词库（上次练的普通词库）；在首页时加载，SW 有缓存
-  const homeBook = BOOKS.find(book => book.id === store.lastBook && book.url) || BOOKS[1];
+  const homeBook = courseBooks.find(book => book.id === store.lastBook) || courseBooks[0] || null;
   useEffect(() => {
-    if (view !== 'home') return undefined;
-    let live = true;
-    setHomeData(value => (value?.book === homeBook.id ? value : null));
-    fetch(homeBook.url).then(response => { if (!response.ok) throw new Error(`服务器返回 ${response.status}`); return response.json(); })
-      .then(json => { if (live) setHomeData({ book: homeBook.id, ...parseBook(json, homeBook.id) }); })
-      .catch(error => { if (live) setHomeData({ book: homeBook.id, error: error.message || '网络连接异常' }); });
-    return () => { live = false; };
-  }, [view, homeBook.id, homeBook.url, reloadKey]);
+    if (view !== 'home') return;
+    const book = library?.find(item => item.id === homeBook?.id);
+    setHomeData(book ? { book: book.id, ...parseBook(book, book.id) } : null);
+  }, [view, homeBook?.id, library, reloadKey]);
   const homeProgress = useMemo(() => (homeData?.items ? chapterProgress(homeData.items, homeData.chapters, store.learning, now, store.chapterDone, homeData.book) : []),
     [homeData, store.learning, store.chapterDone, now]);
   // 章节「已学完」标记：练到章末自动记；首页也可以手动补登或取消
@@ -581,7 +573,7 @@ export default function App() {
   };
   // 从首页进入练习：强制重载，保证今日复习列表和章节位置是最新的
   const startDueFromHome = () => {
-    updateStore(value => ({ ...value, book: 'review' }));
+    updateStore(value => ({ ...value, book: 'review', lastBook: homeBook?.id || value.lastBook }));
     setReloadKey(value => value + 1);
     setView('practice');
   };
@@ -671,9 +663,8 @@ export default function App() {
   const [allItems, setAllItems] = useState(null);
   useEffect(() => {
     if (!showStats || allItems) return;
-    Promise.all(BOOKS.filter(book => book.url).map(async book => parseBook(await (await fetch(book.url)).json(), book.id).items))
-      .then(lists => setAllItems(lists.flat())).catch(() => setAllItems([]));
-  }, [showStats, allItems]);
+    setAllItems((library || []).flatMap(book => parseBook(book, book.id).items));
+  }, [showStats, allItems, library]);
   // 最常拼错词的 key 是 learningKey，显示时换回英文
   const missLabel = key => {
     if (!isItemKey(key)) return key;
@@ -691,7 +682,7 @@ export default function App() {
     // 按词库分开：每条学习记录带上词库 id，面板里按所选词库过滤
     const records = learningRecords.map(([key, record]) => ({ key, book: record.book, level: record.mastered ? 6 : Math.min(record.level || 0, 5) }));
     const masteredList = learningRecords.filter(([, record]) => record.mastered && record.item)
-      .map(([key, record]) => ({ key, bookId: record.book, en: record.item[0], zh: record.item[1], book: BOOKS.find(book => book.id === record.book)?.name || record.book, dueDay: record.dueDay }))
+      .map(([key, record]) => ({ key, bookId: record.book, en: record.item[0], zh: record.item[1], book: courseBooks.find(book => book.id === record.book)?.name || record.book, dueDay: record.dueDay }))
       .sort((a, b) => a.en.localeCompare(b.en));
     return { days: recentDays(store.daily, 14, now), pairTop, letterTop, targets, letterPool, records, masteredList, missAll: topEntries(store.missCount, Infinity).map(([key, count]) => [missLabel(key), count, key]) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -729,18 +720,43 @@ export default function App() {
     }
   };
 
+  // 导入词库：同 id（或同名）再导入就是替换，学习记录按 词库id:序号 对应，不受影响
+  const importBook = async file => {
+    if (!file) return;
+    try {
+      const book = parseImport(await file.text(), file.name);
+      const old = library?.find(item => item.id === book.id);
+      if (old && !window.confirm(`已经有「${old.name}」，用这个文件替换吗？学习记录会保留。`)) return;
+      await saveBook(book);
+      setLibrary(await loadLibrary());
+      setAllItems(null);
+      updateStore(value => ({ ...value, lastBook: book.id }));
+      const count = book.chapters.reduce((sum, chapter) => sum + chapter.rows.length, 0);
+      window.alert(`已导入「${book.name}」：${book.chapters.length} 章、${count} 条${Object.keys(book.examples).length ? `，例句 ${Object.keys(book.examples).length} 条` : ''}${Object.keys(book.phrases).length ? `，短语 ${Object.keys(book.phrases).length} 条` : ''}`);
+    } catch (error) {
+      window.alert(`导入失败：${error.message || '无法保存词库'}`);
+    }
+  };
+  const removeBook = async id => {
+    const book = library?.find(item => item.id === id);
+    if (!book || !window.confirm(`删除词库「${book.name}」？学习记录会保留，以后重新导入同一个文件就能接着学。`)) return;
+    await deleteBook(id).catch(() => {});
+    setLibrary(await loadLibrary().catch(() => []));
+    setAllItems(null);
+  };
+
   const emptyText = store.book === 'wrong' ? '错题本是空的'
     : store.book === 'review' ? '今天没有到期词汇，去学一点新词吧'
-      : rawChapterItems.length && !chapterItems.length ? '本章词汇都已掌握，可以选择默写或下一章' : loading ? '词库加载中…' : '';
+      : rawChapterItems.length && !chapterItems.length ? '本章词汇都已掌握，可以选择默写或下一章' : !library ? '词库加载中…' : '';
   const emptyView = loadError
     ? <div className="load-error" role="alert"><p>词库加载失败：{loadError}</p><button className="primary" onClick={() => setReloadKey(value => value + 1)}>重新加载</button></div>
     : emptyText;
 
   const toggleTheme = () => updateStore(value => ({ ...value, theme: value.theme === 'light' ? 'dark' : 'light' }));
   // 首页：当前词库今天到期的词（前几个用来预览）、最近一次练习时间
-  const dueWords = useMemo(() => dueItems(store.learning, now, homeBook.id).slice(0, 6).map(item => item.en), [store.learning, now, homeBook.id]);
-  const homeDue = dueCount(store.learning, now, homeBook.id);
-  const bookDue = Object.fromEntries(BOOKS.filter(book => book.url).map(book => [book.id, dueCount(store.learning, now, book.id)]));
+  const dueWords = useMemo(() => (homeBook ? dueItems(store.learning, now, homeBook.id).slice(0, 6).map(item => item.en) : []), [store.learning, now, homeBook?.id]);
+  const homeDue = homeBook ? dueCount(store.learning, now, homeBook.id) : 0;
+  const bookDue = Object.fromEntries(courseBooks.map(book => [book.id, dueCount(store.learning, now, book.id)]));
   const lastSeenAt = Object.values(store.learning || {}).reduce((latest, record) => (Number.isFinite(record?.lastSeen) ? Math.max(latest, record.lastSeen) : latest), 0);
   const alerts = <>
     <div className="alerts" role="status">
@@ -762,7 +778,7 @@ export default function App() {
     </div>
   </>;
   const statsDialog = <>
-    {showStats && statsView && <StatsDialog view={statsView} today={today} goal={store.goal} streak={streak} notice={notice}
+    {showStats && statsView && <StatsDialog books={courseBooks} view={statsView} today={today} goal={store.goal} streak={streak} notice={notice}
       onGoal={goal => updateStore(value => ({ ...value, goal }))}
       onUnmaster={key => updateStore(value => ({ ...value, learning: unmaster(value.learning, key) }))}
       backup={backup} onSetupBackup={setupBackup} onResumeBackup={resumeBackup} onStopBackup={stopBackup}
@@ -776,11 +792,11 @@ export default function App() {
     onAnswer={answerSound} onNext={nextSound} onSpeak={() => speak(soundItems[soundIndex]?.word, true)} onLessons={() => setView('phonics')} onHome={goHome} /></div>;
 
   if (view === 'home') return <div className={`app home-mode theme-${store.theme}`}>
-    <HomeView store={store} books={BOOKS.filter(book => book.url)} bookDue={bookDue} homeBook={homeBook} homeData={homeData} progress={homeProgress}
+    <HomeView store={store} books={courseBooks} bookDue={bookDue} homeBook={homeBook} homeData={homeData} progress={homeProgress}
       recommended={nextChapter(homeProgress)} due={homeDue} dueWords={dueWords} lastSeen={lastSeenAt} now={now}
       todayWords={today.words || 0} goal={store.goal} streak={streak}
-      onHomeBook={id => updateStore(value => ({ ...value, lastBook: id }))} onRetry={() => setReloadKey(value => value + 1)}
-      onStartDue={startDueFromHome} onOpenChapter={openChapterFromHome} onMarkDone={(index, on) => setChapterDone(homeBook.id, index, on)} onSoundPractice={startSoundPractice}
+      onHomeBook={id => updateStore(value => ({ ...value, lastBook: id }))}
+      onStartDue={startDueFromHome} onOpenChapter={openChapterFromHome} onMarkDone={(index, on) => setChapterDone(homeBook.id, index, on)} onImportBook={importBook} onDeleteBook={removeBook} libraryLoading={!library} onSoundPractice={startSoundPractice}
       onStats={() => { setNotice(''); setShowStats(true); }} onTheme={toggleTheme} />
     {alerts}
     {statsDialog}

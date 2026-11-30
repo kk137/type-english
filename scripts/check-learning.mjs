@@ -143,7 +143,7 @@ assert.throws(() => parseBackup('{"foo":1}'), /不是敲英语/);
 assert.throws(() => parseBackup('not json'), /JSON/);
 assert.throws(() => parseBackup(JSON.stringify({ app: 'type-english', version: 2, data: { learning: {} } })), /不是敲英语/);
 const cleaned = normalizeStore({
-  book: 'missing', accent: 'xx', volume: 999, repeat: 99, theme: 'neon', random: 'yes', segment: null,
+  book: 'Bad Id!', accent: 'xx', volume: 999, repeat: 99, theme: 'neon', random: 'yes', segment: null,
   learning: { good: masteredLearning.k, null: null, bad: { item: {} } },
   wrong: { good: ['word', '词'], bad: {} }, letterErrors: { a: 2, b: -1, c: '3' },
 });
@@ -226,6 +226,21 @@ assert.deepEqual([...targetTokens(tokenize('I did my duties without complaining.
 // 词库解析：两种 JSON，以及格式错误时的中文提示
 {
   const { parseBook } = await import('../src/learning.js');
+  // 导入词库：JSON 带 id 和例句/短语；CSV 有表头、引号、章节列；同名文件得到同一个 id
+  const { parseImport } = await import('../src/learning.js');
+  const json = parseImport(JSON.stringify({ id: 'ielts', name: '雅思', chapters: [{ name: 'U1', rows: [['cancel', 'v. 取消']] }], examples: { cancel: ['Cancel it.', '取消。'] }, phrases: { bad: 'x' } }), 'a.json');
+  assert.deepEqual([json.id, json.name, json.chapters[0].rows.length, Object.keys(json.examples), Object.keys(json.phrases)], ['ielts', '雅思', 1, ['cancel'], []]);
+  assert.equal(parseImport(JSON.stringify(Array.from({ length: 25 }, (_, i) => [`w${i}`, 'x'])), '我的词.json').chapters.length, 2);
+  assert.throws(() => parseImport('{"chapters":[{"rows":[["only"]]}]}'), /第 1 章格式不对/);
+  const csv = parseImport('\uFEFF英文,中文,美音标,英音标,章节\r\napple,苹果,,,Unit 1\n"look up","查找, 查阅",,,\nbook,书,bʊk,bʊk,Unit 2\n', '六下.csv');
+  assert.deepEqual(csv.chapters.map(chapter => [chapter.name, chapter.rows.map(row => row[0])]), [['Unit 1', ['apple', 'look up']], ['Unit 2', ['book']]]);
+  assert.equal(csv.chapters[0].rows[1][1], '查找, 查阅');
+  assert.equal(csv.name, '六下');
+  assert.equal(csv.id, parseImport('pen\t钢笔', '六下.tsv').id);
+  assert.match(csv.id, /^u[a-z0-9]+$/);
+  assert.equal(parseImport('pen\t钢笔\ncup\t杯子', 'x.tsv').chapters[0].rows[1][1], '杯子');
+  assert.throws(() => parseImport('apple\n', 'x.csv'), /缺少英文或中文/);
+  assert.throws(() => parseImport('{bad', 'x.json'), /JSON/);
   const flat = parseBook(Array.from({ length: 25 }, (_, i) => [`w${i}`, 'x']), 'ielts');
   assert.deepEqual(flat.chapters.map(c => c.count), [20, 5]);
   assert.equal(flat.items[24].learningKey, 'ielts:24');
