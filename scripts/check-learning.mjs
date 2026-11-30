@@ -175,7 +175,7 @@ assert.deepEqual(toItem(['make plans', '制订计划', '', '', ['制订', '计�
 
 
 // 例句：按来源词库查，句子不配例句，目标词含变形
-const examples = { sh2024: { break: ['There is a break.', '有休息。', '课本'] }, ielts: { cancel: ['Our flight was cancelled.', '航班取消了。', '新东方原书'] } };
+const examples = { sh2024: { break: ['There is a break.', '有休息。', '课本'] }, ielts: { cancel: ['Our flight was cancelled.', '航班取消了。', '词典'] } };
 assert.equal(exampleFor(examples, toItem(['break', 'n.'], 'sh2024', 0)).en, 'There is a break.');
 assert.equal(exampleFor(examples, toItem(['cancel', 'v.'], 'wrong', 0)).zh, '航班取消了。');
 assert.equal(exampleFor(examples, toItem(['Our flight was cancelled.', 'x'], 'ieltss', 0)), null);
@@ -302,9 +302,9 @@ assert.deepEqual([...targetTokens(tokenize('I did my duties without complaining.
 // 短语：按来源词库查，找不到再找其他词库；词组/句子本身不配短语；短语开关默认开
 {
   const { phraseFor } = await import('../src/learning.js');
-  const phrases = { sh2024: { break: ['take a break', '休息一下', ''] }, ielts: { impact: ['impact on', '影响', '剑桥雅思20'] } };
+  const phrases = { sh2024: { break: ['take a break', '休息一下', ''] }, ielts: { impact: ['impact on', '影响', '真题'] } };
   assert.deepEqual(phraseFor(phrases, toItem(['break', 'n.'], 'sh2024', 0)), { kind: 'phrase', en: 'take a break', zh: '休息一下', source: '', gloss: null, sense: null });
-  assert.equal(phraseFor(phrases, toItem(['impact', 'n.'], 'wrong', 0)).source, '剑桥雅思20');
+  assert.equal(phraseFor(phrases, toItem(['impact', 'n.'], 'wrong', 0)).source, '真题');
   assert.equal(phraseFor(phrases, toItem(['make plans', '制订计划'], 'sh2024p', 0)), null);
   assert.equal(phraseFor(phrases, toItem(['missing', 'x'], 'ielts', 0)), null);
   assert.equal(phraseFor(null, toItem(['break', 'n.'], 'sh2024', 0)), null);

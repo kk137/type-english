@@ -1,4 +1,4 @@
-// 导入的词库存在 IndexedDB（雅思 + 例句约 2 MB，localStorage 放不下）。
+// 导入的词库存在 IndexedDB（大词库带例句可达数 MB，localStorage 放不下）。
 // 每条：{ id, name, chapters, examples, phrases, importedAt }；同 id 再导入即替换。
 const DB_NAME = 'type-english-library';
 const DB_STORE = 'books';

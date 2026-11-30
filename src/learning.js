@@ -315,7 +315,7 @@ function recordDueDay(record) {
   return '9999-12-31';
 }
 
-// book：只取这个词库的记录（今日复习按词库分开，不把雅思和上海六上混在一起）；不传则全部
+// book：只取这个词库的记录（今日复习按词库分开，不把不同词库混在一起）；不传则全部
 const inBook = (record, book) => !book || record?.book === book;
 
 export function dueItems(learning, now = Date.now(), book = '') {
@@ -532,7 +532,7 @@ export function exampleFor(examples, item) {
   const key = item.en.toLowerCase();
   const row = examples[item.sourceBook]?.[key] || Object.values(examples).map(map => map?.[key]).find(Boolean);
   return Array.isArray(row) && typeof row[0] === 'string' && row[0].trim() ? { kind: 'example', en: row[0].trim(), zh: row[1] || '', source: row[2] || '', gloss: Array.isArray(row[3]) ? row[3] : null,
-    // row[4] = [词性, 句中意思, 是否在词表释义里]（雅思真题句可能用词表外的意思，照实标出）
+    // row[4] = [词性, 句中意思, 是否在词表释义里]（例句可能用词表外的意思，照实标出）
     sense: Array.isArray(row[4]) && row[4][1] ? { pos: row[4][0] || '', text: row[4][1], inList: row[4][2] !== false } : null } : null;
 }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """让 Chrome 退出时不再清除「敲英语」的学习记录。
 
-用户的 Chrome 设置了「关闭所有窗口时清除 Cookie 及网站数据」，每次退出 Chrome，
+如果 Chrome 设置了「关闭所有窗口时清除 Cookie 及网站数据」，每次退出 Chrome，
 http://127.0.0.1:4175 的 localStorage（学习记录）和 IndexedDB（自动备份的文件夹授权）都会被删掉。
 本脚本在 Chrome 配置里给这个地址加一条「始终允许」例外，效果等同于在
 设置 → 隐私与安全 → 第三方 Cookie → 「始终可以使用 Cookie 的网站」里手动添加；其他网站照旧退出即清除。

@@ -116,7 +116,7 @@ export default function App() {
 
     (async () => {
       if (store.book === 'review') {
-        // 只复习当前词库（上次练的普通词库）的到期词，不把雅思和上海六上混在一起
+        // 只复习当前词库（上次练的普通词库）的到期词，不把不同词库混在一起
         const items = dueItems(store.learning, Date.now(), store.lastBook);
         if (live) setData({ items, chapters: [{ name: '今日到期', count: items.length }] });
         return;
